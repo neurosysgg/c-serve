@@ -3,6 +3,15 @@
 
 #include <stddef.h>
 
+struct sockaddr;
+
+/* one address a host's name resolved to, judged before it's connected to:
+ * 0 lets it be tried, non-zero skips it with why ("127.0.0.1 is
+ * loopback", why_cap bytes). net.h's cserve_net_public_only() is the usual
+ * policy */
+typedef int (*CSERVE_ADDR_CHECK)(void *ctx, const struct sockaddr *sa,
+                                 char *why, size_t why_cap);
+
 /* The HTTP client's request and reply (net.h): what a caller fills in and
  * what comes back. Kept apart from net.h so a host's plugin table can name
  * them without the client's functions (ctui-wm's `net` slot does). */
@@ -39,6 +48,14 @@ typedef struct {
   int (*hop)(void *ctx, const char *url, char *out, size_t cap, char *why,
              size_t why_cap);
   void *hop_ctx;
+  /* each address the URL's host (a redirect's too) resolves to, before
+   * connecting to it (so a name can't resolve once to a checked address
+   * and again elsewhere); when every one is skipped the request fails
+   * with "refused: ..." and the check's why. A connection kept from
+   * before is reused only by a request with the same addr and addr_ctx,
+   * or with none. NULL: every address tried */
+  CSERVE_ADDR_CHECK addr;
+  void *addr_ctx;
 } CSERVE_HTTP_REQ;
 
 typedef struct {

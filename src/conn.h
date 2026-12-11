@@ -29,6 +29,12 @@ int cserve_net_wait(int fd, short events, long deadline, char *err,
  * to u's host, or NULL with why in err */
 CSERVE_CONN *cserve_conn_open(const CSERVE_URL *u, long deadline, char *err,
                               size_t err_cap);
+/* the same, each address checked by check (with ctx) before connecting to
+ * it, a skipped one not tried; every one skipped: NULL with "refused:" and
+ * the first one's why in err. check NULL: open() */
+CSERVE_CONN *cserve_conn_open_checked(const CSERVE_URL *u, long deadline,
+                                      CSERVE_ADDR_CHECK check, void *ctx,
+                                      char *err, size_t err_cap);
 /* all of buf sent: 0, or -1 with why in err */
 int cserve_conn_write(CSERVE_CONN *c, const char *buf, size_t n, char *err,
                       size_t err_cap);

@@ -4,7 +4,10 @@
  * redirect, a chunked reply, a POST, a server that never answers (the
  * deadline), one too big, the reply's headers -- and streamed ones (split
  * chunks, an endless body, a cut one, one that stalls); gzip'd and
- * deflated bodies undone, connections kept between requests. TLS itself runs
+ * deflated bodies undone, connections kept between requests; addresses
+ * checked before connecting (public ones by range; loopback refused, a
+ * redirect's hop too, kept connections only reused under the same
+ * check). TLS itself runs
  * live only (ctui-wm's HISTORY.md, session 77: open-meteo, badssl.com's bad
  * certificates refused); here only its start from many threads at once
  * (the CA bundle, ClientHello key shares: ctui-mail's parallel checks
@@ -932,6 +935,145 @@ static void test_signin(int port) {
   }
 }
 
+/* --- addresses checked before connecting --- */
+
+static int v4_public(const char *at) {
+  struct sockaddr_in a = {.sin_family = AF_INET};
+  inet_pton(AF_INET, at, &a.sin_addr);
+  return cserve_net_public((struct sockaddr *)&a);
+}
+
+static int v6_public(const char *at) {
+  struct sockaddr_in6 a = {.sin6_family = AF_INET6};
+  inet_pton(AF_INET6, at, &a.sin6_addr);
+  return cserve_net_public((struct sockaddr *)&a);
+}
+
+static void test_public(void) {
+  /* each range's first and last address refused, its neighbours outside
+   * it allowed */
+  static const char *const no4[] = {
+      "0.0.0.0",         "0.255.255.255",   "10.0.0.0",
+      "10.255.255.255",  "100.64.0.0",      "100.127.255.255",
+      "127.0.0.1",       "127.255.255.255", "169.254.0.0",
+      "169.254.255.255", "172.16.0.0",      "172.31.255.255",
+      "192.0.0.0",       "192.0.0.255",     "192.0.2.1",
+      "192.168.0.0",     "192.168.255.255", "198.18.0.0",
+      "198.19.255.255",  "198.51.100.7",    "203.0.113.9",
+      "224.0.0.1",       "239.255.255.255", "240.0.0.1",
+      "255.255.255.255"};
+  static const char *const yes4[] = {
+      "1.1.1.1",         "9.255.255.255",   "11.0.0.0",       "100.63.255.255",
+      "100.128.0.0",     "126.255.255.255", "128.0.0.0",      "169.253.255.255",
+      "169.255.0.0",     "172.15.255.255",  "172.32.0.0",     "192.0.1.0",
+      "192.167.255.255", "192.169.0.0",     "198.17.255.255", "198.20.0.0",
+      "223.255.255.255"};
+  static const char *const no6[] = {"::",
+                                    "::1",
+                                    "::2",
+                                    "::ffff:127.0.0.1",
+                                    "::ffff:10.1.2.3",
+                                    "64:ff9b::c0a8:101",
+                                    "2002:7f00:1::",
+                                    "2002:c0a8::",
+                                    "fc00::1",
+                                    "fdff:ffff::1",
+                                    "fe80::1",
+                                    "febf::1",
+                                    "ff02::1",
+                                    "2001:db8::1",
+                                    "fec0::1",
+                                    "4000::1",
+                                    "100::1"};
+  static const char *const yes6[] = {
+      "2606:4700::1111", "2a00:1450::1", "::ffff:8.8.8.8", "64:ff9b::808:808",
+      "2002:808:808::",  "3fff:ffff::1", "2001:db9::1"};
+  int bad = 0;
+  for (size_t i = 0; i < sizeof no4 / sizeof *no4; i++) {
+    if (v4_public(no4[i])) {
+      printf("    public, but shouldn't be: %s\n", no4[i]);
+      bad++;
+    }
+  }
+  for (size_t i = 0; i < sizeof yes4 / sizeof *yes4; i++) {
+    if (!v4_public(yes4[i])) {
+      printf("    not public, but should be: %s\n", yes4[i]);
+      bad++;
+    }
+  }
+  for (size_t i = 0; i < sizeof no6 / sizeof *no6; i++) {
+    if (v6_public(no6[i])) {
+      printf("    public, but shouldn't be: %s\n", no6[i]);
+      bad++;
+    }
+  }
+  for (size_t i = 0; i < sizeof yes6 / sizeof *yes6; i++) {
+    if (!v6_public(yes6[i])) {
+      printf("    not public, but should be: %s\n", yes6[i]);
+      bad++;
+    }
+  }
+  CSERVE_TEST_ASSERT(bad == 0,
+                     "public addresses by range, IPv4 and IPv6 (mapped, "
+                     "NAT64 and 6to4 judged as their IPv4)");
+
+  struct sockaddr_in lo = {.sin_family = AF_INET};
+  inet_pton(AF_INET, "127.0.0.1", &lo.sin_addr);
+  char why[128] = "";
+  CSERVE_TEST_ASSERT(cserve_net_public_only(NULL, (struct sockaddr *)&lo, why,
+                                            sizeof why) != 0 &&
+                         !strcmp(why, "127.0.0.1 is loopback"),
+                     "the usual check says which address and why (%s)", why);
+  struct sockaddr_un {
+    sa_family_t family;
+  } unix_like = {.family = AF_UNIX};
+  CSERVE_TEST_ASSERT(!cserve_net_public((struct sockaddr *)&unix_like),
+                     "not an internet address: not public");
+}
+
+/* a check letting through as many addresses as *ctx says, then none */
+static int let_through(void *ctx, const struct sockaddr *sa, char *why,
+                       size_t why_cap) {
+  int *left = ctx;
+  (void)sa;
+  if (*left > 0) {
+    (*left)--;
+    return 0;
+  }
+  snprintf(why, why_cap, "none left");
+  return -1;
+}
+
+static void test_checked(int port) {
+  char url[128];
+  CSERVE_HTTP_REPLY rep;
+  snprintf(url, sizeof url, "http://localhost:%d/chunked", port);
+  CSERVE_HTTP_REQ req = {
+      .url = url, .timeout_ms = 3000, .addr = cserve_net_public_only};
+  CSERVE_TEST_ASSERT(cserve_net_http(&req, &rep, g_err, sizeof g_err) != 0 &&
+                         !strncmp(g_err, "refused: ", 9) &&
+                         strstr(g_err, " is loopback"),
+                     "a name resolving to loopback refused under the public "
+                     "check (%s)",
+                     g_err);
+  req.addr = NULL;
+  int ok = cserve_net_http(&req, &rep, g_err, sizeof g_err) == 0 &&
+           !strcmp(rep.body, "hello world");
+  free(ok ? rep.body : NULL);
+  CSERVE_TEST_ASSERT(ok, "the same name served without a check (%s)",
+                     ok ? "" : g_err);
+
+  /* /loop redirects to itself, closing each time: the first hop let
+   * through, the second refused before connecting */
+  int left = 1;
+  snprintf(url, sizeof url, "http://127.0.0.1:%d/loop", port);
+  req.addr = let_through;
+  req.addr_ctx = &left;
+  CSERVE_TEST_ASSERT(cserve_net_http(&req, &rep, g_err, sizeof g_err) != 0 &&
+                         !strcmp(g_err, "refused: none left") && left == 0,
+                     "a redirect's hop checked too (%s)", g_err);
+}
+
 static void test_exchanges(void) {
   int ls = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in a = {.sin_family = AF_INET,
@@ -1022,6 +1164,7 @@ static void test_exchanges(void) {
                          strstr(g_err, "over 16 bytes"),
                      "a reply over max refused");
 
+  test_checked(port);
   /* before /silent and with /stall last: the server answers one at a
    * time, and those two keep it for 5 s */
   test_streams(port);
@@ -1318,6 +1461,28 @@ static void test_kept(SRV *plain, int port, SRV *tls, int tls_port) {
   CSERVE_TEST_ASSERT(ok && conns(plain) == c1 + 1,
                      "plainly: the same, found closed before sending (%s)",
                      ok ? "" : err);
+
+  /* one kept from an unchecked request isn't taken by a checked one; one
+   * kept from a checked one is taken under the same check */
+  int left = 100, c2 = conns(plain);
+  CSERVE_HTTP_REQ checked = {
+      .url = url, .timeout_ms = 3000, .addr = let_through, .addr_ctx = &left};
+  ok = 1;
+  for (int i = 0; i < 2; i++) {
+    ok = ok && cserve_net_http(&checked, &rep, err, sizeof err) == 0 &&
+         !strcmp(rep.body, "hi there");
+    free(ok ? rep.body : NULL);
+  }
+  CSERVE_TEST_ASSERT(ok && conns(plain) == c2 + 1 && left == 99,
+                     "a checked request opens its own connection, checked, "
+                     "and reuses it (%d new, %d checked)",
+                     conns(plain) - c2, 100 - left);
+  int other = 100;
+  checked.addr_ctx = &other;
+  ok = cserve_net_http(&checked, &rep, err, sizeof err) == 0;
+  free(ok ? rep.body : NULL);
+  CSERVE_TEST_ASSERT(ok && conns(plain) == c2 + 2 && other == 99,
+                     "another check's context doesn't take it");
   cserve_net_idle_close();
   CSERVE_TEST_ASSERT(cserve_net_idle_count() == 0,
                      "kept ones closed on asking");
@@ -1701,6 +1866,7 @@ int main(void) {
   /* before anything starts TLS: the client reads it once per process */
   setenv("SSL_CERT_FILE", "tests/data/pki/ca.crt", 1);
   test_pem();
+  test_public();
   test_urls();
   test_format();
   test_replies();

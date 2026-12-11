@@ -5,11 +5,15 @@
 #include "coding.h"
 #include "conn.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #define NET_REDIRECTS 5
@@ -32,6 +36,9 @@ typedef struct {
   int tls;
   char host[256], port[8];
   long since;
+  /* the request's address check it was opened through (NULL: none) */
+  CSERVE_ADDR_CHECK check;
+  void *check_ctx;
 } IDLE;
 
 static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -55,8 +62,10 @@ static void pool_drop(int i) {
   g_npool--;
 }
 
-/* an idle connection to u's host, or NULL; the expired ones closed */
-static CSERVE_CONN *pool_take(const CSERVE_URL *u) {
+/* an idle connection to u's host, or NULL; the expired ones closed. A
+ * request with an address check takes only one opened through the same */
+static CSERVE_CONN *pool_take(const CSERVE_URL *u, CSERVE_ADDR_CHECK check,
+                              void *check_ctx) {
   CSERVE_CONN *got = NULL, *old[POOL_MAX];
   int nold = 0;
   long now = cserve_net_now();
@@ -69,7 +78,8 @@ static CSERVE_CONN *pool_take(const CSERVE_URL *u) {
       old[nold++] = e->c;
       pool_drop(i);
     } else if (!got && e->tls == u->tls && !strcasecmp(e->host, u->host) &&
-               !strcmp(e->port, u->port)) {
+               !strcmp(e->port, u->port) &&
+               (!check || (e->check == check && e->check_ctx == check_ctx))) {
       got = e->c;
       pool_drop(i);
     }
@@ -86,7 +96,8 @@ static CSERVE_CONN *pool_take(const CSERVE_URL *u) {
 }
 
 /* c kept for u's host's next request (the oldest one closed when full) */
-static void pool_put(const CSERVE_URL *u, CSERVE_CONN *c) {
+static void pool_put(const CSERVE_URL *u, CSERVE_CONN *c,
+                     CSERVE_ADDR_CHECK check, void *check_ctx) {
   CSERVE_CONN *old = NULL;
   pthread_mutex_lock(&g_pool_mu);
   pool_own();
@@ -100,6 +111,8 @@ static void pool_put(const CSERVE_URL *u, CSERVE_CONN *c) {
   snprintf(e->host, sizeof e->host, "%s", u->host);
   snprintf(e->port, sizeof e->port, "%s", u->port);
   e->since = cserve_net_now();
+  e->check = check;
+  e->check_ctx = check_ctx;
   pthread_mutex_unlock(&g_pool_mu);
   cserve_conn_close(old);
 }
@@ -322,7 +335,9 @@ static int talk(EX *ex, CSERVE_CONN *c, const char *req, size_t req_len,
 static int exchange(EX *ex, const CSERVE_URL *u, int reuse, const char *req,
                     size_t req_len, long deadline, int idle_ms, char *err,
                     size_t err_cap) {
-  CSERVE_CONN *c = reuse ? pool_take(u) : NULL;
+  CSERVE_ADDR_CHECK check = ex->req->addr;
+  void *check_ctx = ex->req->addr_ctx;
+  CSERVE_CONN *c = reuse ? pool_take(u, check, check_ctx) : NULL;
   int keep = 0, rc = -1;
   if (c) {
     cserve_conn_deadline(c, deadline);
@@ -334,7 +349,7 @@ static int exchange(EX *ex, const CSERVE_URL *u, int reuse, const char *req,
     }
   }
   if (!c) {
-    c = cserve_conn_open(u, deadline, err, err_cap);
+    c = cserve_conn_open_checked(u, deadline, check, check_ctx, err, err_cap);
     if (!c) {
       return -1;
     }
@@ -354,7 +369,7 @@ static int exchange(EX *ex, const CSERVE_URL *u, int reuse, const char *req,
     rc = -1;
   }
   if (rc == 0 && keep) {
-    pool_put(u, c);
+    pool_put(u, c, check, check_ctx);
   } else {
     cserve_conn_close(c);
   }
@@ -542,4 +557,109 @@ int cserve_net_http_stream(const CSERVE_HTTP_REQ *req,
                            const CSERVE_HTTP_SINK *sink, CSERVE_HTTP_REPLY *rep,
                            char *err, size_t err_cap) {
   return request(req, sink, rep, err, err_cap);
+}
+
+/* --- which addresses are public --- */
+
+/* why the IPv4 address a (network order's bytes) isn't public, or NULL */
+static const char *v4_why(const unsigned char *a) {
+  static const struct {
+    unsigned char net[4];
+    int bits;
+    const char *why;
+  } ranges[] = {
+      {{0, 0, 0, 0}, 8, "this network"},
+      {{10, 0, 0, 0}, 8, "private"},
+      {{100, 64, 0, 0}, 10, "shared (carrier NAT)"},
+      {{127, 0, 0, 0}, 8, "loopback"},
+      {{169, 254, 0, 0}, 16, "link-local"},
+      {{172, 16, 0, 0}, 12, "private"},
+      {{192, 0, 0, 0}, 24, "reserved"},
+      {{192, 0, 2, 0}, 24, "documentation"},
+      {{192, 168, 0, 0}, 16, "private"},
+      {{198, 18, 0, 0}, 15, "benchmarking"},
+      {{198, 51, 100, 0}, 24, "documentation"},
+      {{203, 0, 113, 0}, 24, "documentation"},
+      {{224, 0, 0, 0}, 4, "multicast"},
+      {{255, 255, 255, 255}, 32, "broadcast"},
+      {{240, 0, 0, 0}, 4, "reserved"},
+  };
+  uint32_t v =
+      (uint32_t)a[0] << 24 | (uint32_t)a[1] << 16 | (uint32_t)a[2] << 8 | a[3];
+  for (size_t i = 0; i < sizeof ranges / sizeof *ranges; i++) {
+    const unsigned char *n = ranges[i].net;
+    uint32_t net = (uint32_t)n[0] << 24 | (uint32_t)n[1] << 16 |
+                   (uint32_t)n[2] << 8 | n[3];
+    uint32_t mask = 0xffffffffu << (32 - ranges[i].bits);
+    if ((v & mask) == net) {
+      return ranges[i].why;
+    }
+  }
+  return NULL;
+}
+
+const char *cserve_net_nonpublic(const struct sockaddr *sa) {
+  if (sa->sa_family == AF_INET) {
+    const struct sockaddr_in *in = (const struct sockaddr_in *)sa;
+    return v4_why((const unsigned char *)&in->sin_addr);
+  }
+  if (sa->sa_family != AF_INET6) {
+    return "not an internet address";
+  }
+  const unsigned char *a = ((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr;
+  static const unsigned char zero[16];
+  static const unsigned char mapped[12] = {0, 0, 0, 0, 0,    0,
+                                           0, 0, 0, 0, 0xff, 0xff};
+  static const unsigned char nat64[12] = {0, 0x64, 0xff, 0x9b};
+  if (!memcmp(a, zero, 15)) {
+    return a[15] == 1 ? "loopback" : a[15] == 0 ? "unspecified" : "reserved";
+  }
+  /* one standing for an IPv4 address is judged as that address: mapped
+   * (::ffff:a.b.c.d), NAT64's well-known prefix, 6to4 (2002:aabb:ccdd::) */
+  if (!memcmp(a, mapped, 12) || !memcmp(a, nat64, 12)) {
+    return v4_why(a + 12);
+  }
+  if (a[0] == 0x20 && a[1] == 0x02) {
+    return v4_why(a + 2);
+  }
+  if (a[0] == 0xff) {
+    return "multicast";
+  }
+  if ((a[0] & 0xfe) == 0xfc) {
+    return "private (unique local)";
+  }
+  if (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) {
+    return "link-local";
+  }
+  if (a[0] == 0x20 && a[1] == 0x01 && a[2] == 0x0d && a[3] == 0xb8) {
+    return "documentation";
+  }
+  /* global unicast is 2000::/3; the rest is unassigned or special */
+  if ((a[0] & 0xe0) != 0x20) {
+    return "reserved";
+  }
+  return NULL;
+}
+
+int cserve_net_public(const struct sockaddr *sa) {
+  return cserve_net_nonpublic(sa) == NULL;
+}
+
+int cserve_net_public_only(void *ctx, const struct sockaddr *sa, char *why,
+                           size_t why_cap) {
+  (void)ctx;
+  const char *no = cserve_net_nonpublic(sa);
+  if (!no) {
+    return 0;
+  }
+  char at[INET6_ADDRSTRLEN] = "?";
+  if (sa->sa_family == AF_INET) {
+    inet_ntop(AF_INET, &((const struct sockaddr_in *)sa)->sin_addr, at,
+              sizeof at);
+  } else if (sa->sa_family == AF_INET6) {
+    inet_ntop(AF_INET6, &((const struct sockaddr_in6 *)sa)->sin6_addr, at,
+              sizeof at);
+  }
+  snprintf(why, why_cap, "%s is %s", at, no);
+  return -1;
 }

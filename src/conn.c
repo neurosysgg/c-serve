@@ -86,6 +86,12 @@ static int connect_one(const struct addrinfo *ai, long deadline, char *err,
 
 CSERVE_CONN *cserve_conn_open(const CSERVE_URL *u, long deadline, char *err,
                               size_t err_cap) {
+  return cserve_conn_open_checked(u, deadline, NULL, NULL, err, err_cap);
+}
+
+CSERVE_CONN *cserve_conn_open_checked(const CSERVE_URL *u, long deadline,
+                                      CSERVE_ADDR_CHECK check, void *ctx,
+                                      char *err, size_t err_cap) {
   struct addrinfo hints = {.ai_family = AF_UNSPEC,
                            .ai_socktype = SOCK_STREAM,
                            .ai_flags = AI_ADDRCONFIG};
@@ -96,12 +102,28 @@ CSERVE_CONN *cserve_conn_open(const CSERVE_URL *u, long deadline, char *err,
              gai == EAI_SYSTEM ? strerror(errno) : gai_strerror(gai));
     return NULL;
   }
-  int fd = -1;
+  int fd = -1, tried = 0;
+  char why[160] = "";
   for (const struct addrinfo *ai = res; ai && fd < 0; ai = ai->ai_next) {
+    char said[160] = "";
+    if (check && check(ctx, ai->ai_addr, said, sizeof said) != 0) {
+      if (!why[0]) {
+        snprintf(why, sizeof why, "%s", said[0] ? said : "not allowed");
+      }
+      continue;
+    }
+    tried = 1;
     fd = connect_one(ai, deadline, err, err_cap);
   }
   freeaddrinfo(res);
   if (fd < 0) {
+    if (!tried) {
+      if (why[0]) {
+        snprintf(err, err_cap, "refused: %s", why);
+      } else {
+        snprintf(err, err_cap, "resolving %s: no address", u->host);
+      }
+    }
     return NULL;
   }
   CSERVE_CONN *c = calloc(1, sizeof *c);
