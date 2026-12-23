@@ -98,3 +98,30 @@ ctui-remote's and `cserve-front`'s alone, and the box's binary never calls it.
 - `-std=c11`. Split a file past ~1000 lines. ctui's style (`.clang-format`, a copy); `make
   format` applies it.
 - Commit only when asked. A change here reaches ctui-wm by bumping its submodule.
+
+## Planned: the PROXY protocol
+
+Noted 2026-12-23, not started. The box will sit behind a TCP relay (HAProxy, `send-proxy-v2`; box's
+`docs/network.md`), so every connection will come from the relay's one address. `--per-addr` would
+then cap all visitors together, and the tarpit would make one visitor's failed logins everyone's
+wait. **It has to be in before the box goes live behind the relay.** What it needs:
+
+- **Off unless a flag names the relay's address**, and then for both listeners (80 and 443). The
+  header is believed from that address alone: believed from anyone, it lets a client pick the
+  address its limits are counted under.
+- **From the relay, a connection without a valid header is closed**, never served under the relay's
+  own address. Version 2 (binary) only; one format is one parser.
+- **It comes before everything, TLS included**, in the clear. So a new state ahead of
+  `S_HANDSHAKE` and `S_HEAD`, under the accept's deadline, which reads exactly the header's bytes:
+  one byte more is the ClientHello's.
+- **The per-network cap moves.** `on_accept()` counts the network before a byte is read; behind the
+  relay it can only count once the header is in. `max_conns` still holds at accept, the relay's own
+  address is exempt from `per_addr`, and connections still waiting for their header need a bound.
+- **What the header says replaces `family`, `net` and `peer`**, by `addr_net()`'s rules (an IPv6
+  /64, a mapped IPv4 as IPv4), so the cap, the tarpit and `peer_net` need no change of their own.
+- **The length is the sender's word**: capped, the TLVs skipped. The `LOCAL` command (a relay's own
+  health check) carries no visitor; decide what it gets.
+- A fuzz case for the parser, loop tests for a header split across reads, missing, too long and
+  from the wrong address, and `make abuse` through a relay.
+
+The threaded server isn't in this: the box never runs it.
