@@ -15,6 +15,8 @@ import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+PROXY = b"\r\n\r\n\0\r\nQUIT\n"
+
 
 def j(*parts):
     return b"\0".join(p if isinstance(p, bytes) else p.encode()
@@ -90,7 +92,13 @@ def http():
             b'"authorizations":["https://a/z1","https://a/z2"]}',
             b'\x0b{"status":"pending","identifier":{"type":"dns","value":"a.test"},'
             b'"challenges":[{"type":"http-01","url":"https://a/c","token":"tok","status":"pending"}]}',
-            b'\x0b{"type":"urn:ietf:params:acme:error:badNonce","detail":"x"}']
+            b'\x0b{"type":"urn:ietf:params:acme:error:badNonce","detail":"x"}',
+            # a relay's PROXY v2 header: IPv4 with a TLV, IPv6, a health
+            # check, a length past the limit
+            b"\x0c" + PROXY + b"\x21\x11\x00\x10" + bytes(12) + b"\x04\x00\x01x",
+            b"\x0c" + PROXY + b"\x21\x21\x00\x24" + bytes(36) + b"\x16\x03\x01",
+            b"\x0c" + PROXY + b"\x20\x00\x00\x00",
+            b"\x0c" + PROXY + b"\x21\x11\xff\xff" + bytes(12)]
 
 
 def kit():

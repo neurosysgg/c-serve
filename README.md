@@ -14,6 +14,7 @@ and carries a small web host, `cserve`, whose sites are compiled in as first-cla
 | `src/http.{c,h}` | URLs, a request formatted, a reply decoded as it arrives (Content-Length, chunked, to the end) — pure, on buffers |
 | `src/httpd.{c,h}` | the server side's HTTP/1.1, pure where both servers share it: a head framed and parsed, a reply's head written, keep-alive decided; the threaded server, which reads a body and writes or pulls a reply |
 | `src/loop.{c,h}` | the server for the open internet: one epoll loop owns every socket, every wait a deadline, every handler on the pool; caps per connection count and per network, a lingering close, the access log (never an address) |
+| `src/relay.{c,h}` | the PROXY protocol, version 2: whose connection a TCP relay in front of the host passes on — pure, on buffers |
 | `src/heap.{c,h}` | the loop's timers: a min-heap of deadlines, each node inside what it times |
 | `src/pool.{c,h}` | the loop's workers: a fixed set of threads, a bounded queue (past it, a 503), finished jobs handed back through an eventfd |
 | `src/wake.{c,h}` | tags from any thread to the loop's: a locked ring and an eventfd, how a stream is woken |
@@ -70,7 +71,8 @@ The host, a site's web root and its app:
 build/O2/bin/cserve --listen 127.0.0.1:8081 --root /srv/http/site/public \
     --app build/O2/bin/apps/hello.so [--data DIR] [--workers N] \
     [--certs DIR --listen-tls HOST:PORT...] [--acme-dir DIR] \
-    [--max-conns N] [--per-addr N] [--no-tarpit] [--server NAME] [-v]
+    [--max-conns N] [--per-addr N] [--no-tarpit] [--proxy-from ADDR] \
+    [--server NAME] [-v]
 ```
 
 `--certs DIR` holds a directory per name, `DIR/<name>/{cert,key}.pem` (a P-256 key, a certificate
@@ -101,6 +103,12 @@ No reply names the server unless `--server NAME` is given (64 visible characters
 table. A PHP site with its front controller as CGI is `cserve-front`'s (`--cgi php-cgi [--front
 FILE] [--env K=V]... [--climb 400|front]`), kept as the reference to diff a native app against.
 
+`--proxy-from ADDR` is for a host behind a TCP relay (HAProxy's `send-proxy-v2`), on every listener:
+a connection from that one IP address must begin with a PROXY v2 header, and is then the visitor's
+it names, for `--per-addr`, the tarpit and the log. Without a valid one within 5 s it is closed.
+The relay's health check (`LOCAL`) is closed quietly, so check the port by connecting, not by a TLS
+or HTTP request. Any other address is served as itself, and a header from it is not believed.
+
 `--app NAME --for HOST...` binds an app to names: it answers those alone, and an app given none
 answers every name no app claims. `--app-root DIR` gives an app a web root of its own, so one host
 serves two sites by name. A route marked `slow` (one that checks a password) holds at most half the
@@ -112,7 +120,7 @@ heartbeat, has it pulled again. That is how `kit/sse` serves an event stream.
 make            # build/O2/: libcserve.a, bin/cserve, bin/cserve-static, bin/apps/*.so
 make test       # the suites (T=net for one)
 make check      # ASan+UBSan, TSan, -O2, then clang-format, clang-tidy and cppcheck
-make abuse      # the host attacked (tools/abuse.py) under ASan+UBSan, then TSan
+make abuse      # the host attacked (tools/abuse.py), also behind a relay, under ASan+UBSan, then TSan
 make acme       # cserve-acme against Pebble, cserve answering it (tools/acme.sh)
 make FUZZ=1 fuzz && fuzz/seeds.py build/corpus   # libFuzzer (clang), its seeds first
 build/O2-fuzz/bin/fuzz-http build/corpus

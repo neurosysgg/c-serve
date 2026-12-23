@@ -4,8 +4,10 @@
  * HTTP/1.0), the limits (413, 431, the pool's 503, per network), every
  * deadline (a head sent too slowly, an idle connection), a client gone
  * while the pool has its request, TLS with a client that reads slowly, a
- * stop with a request in flight, and the access log, which never names
- * an address. ASan (make check) watches every connection's memory. */
+ * stop with a request in flight, a relay's PROXY header (in pieces,
+ * missing, too long, from the wrong address, ahead of TLS) and the limits
+ * by what it says, and the access log, which never names an address. ASan (make
+ * check) watches every connection's memory. */
 #define _GNU_SOURCE
 
 #include "listen.h"
@@ -167,8 +169,16 @@ static void stop(RUN *r) {
 
 /* --- a client --- */
 
-static int dial(int port) {
+/* from 127.0.0.last */
+static int dial_from(int last, int port) {
   int fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in me = {.sin_family = AF_INET,
+                           .sin_addr.s_addr =
+                               htonl(INADDR_LOOPBACK - 1 + (uint32_t)last)};
+  if (fd >= 0 && bind(fd, (struct sockaddr *)&me, sizeof me) != 0) {
+    close(fd);
+    return -1;
+  }
   struct sockaddr_in a = {.sin_family = AF_INET,
                           .sin_port = htons((uint16_t)port),
                           .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -178,6 +188,8 @@ static int dial(int port) {
   }
   return fd;
 }
+
+static int dial(int port) { return dial_from(1, port); }
 
 static void say(int fd, const char *s) {
   (void)!send(fd, s, strlen(s), MSG_NOSIGNAL);
@@ -616,6 +628,224 @@ static void test_tls(void) {
   cserve_tls_client_free(cl);
 }
 
+/* --- behind a relay: 127.0.0.1 is it, 127.0.0.2 a stranger --- */
+
+/* a PROXY v2 header for a visitor from 192.0.2.last */
+static size_t header(char h[28], int last) {
+  memcpy(h,
+         "\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c"
+         "\xc0\x00\x02\x00\x0a\x42\x00\x01\x30\x39\x01\xbb",
+         28);
+  h[19] = (char)last;
+  return 28;
+}
+
+static void say_n(int fd, const char *s, size_t n) {
+  (void)!send(fd, s, n, MSG_NOSIGNAL);
+}
+
+static void pause_ms(int ms) {
+  struct timespec ts = {ms / 1000, ms % 1000 * 1000000L};
+  nanosleep(&ts, NULL);
+}
+
+/* the relay's connection for 192.0.2.last, its header sent */
+static int relayed(int port, int last) {
+  char h[28];
+  int fd = dial(port);
+  say_n(fd, h, header(h, last));
+  return fd;
+}
+
+/* closed without a word */
+static int shut_out(int fd) {
+  size_t len;
+  int closed;
+  free(drain(fd, 2000, &len, &closed));
+  close(fd);
+  return closed && len == 0;
+}
+
+/* what fd is answered, up to its close, holds text */
+static int answers(int fd, const char *text) {
+  size_t len;
+  int closed;
+  char *got = drain(fd, 2000, &len, &closed);
+  int ok = strstr(got, text) != NULL;
+  free(got);
+  close(fd);
+  return ok;
+}
+
+#define PEER "GET /peer HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+
+static void test_relay(void) {
+  RUN r;
+  CSERVE_LOOP_CONFIG cfg = {
+      .relay = "127.0.0.1", .relay_ms = 400, .per_addr = 2, .max_conns = 24};
+  if (start(&r, cfg, NULL) != 0) {
+    CSERVE_TEST_ASSERT(0, "a loop behind a relay started");
+    return;
+  }
+  char h[28 + sizeof PEER];
+  size_t n = header(h, 7);
+  memcpy(h + n, PEER, sizeof PEER);
+  int fd = dial(r.port);
+  say_n(fd, h, n + sizeof PEER - 1);
+  CSERVE_TEST_ASSERT(answers(fd, "\r\n\r\n4 192.0.2.7"),
+                     "header and request in one write: the visitor's address");
+
+  /* split inside the signature, at the fixed part's end, in the addresses,
+   * and a byte into the request */
+  static const size_t CUTS[] = {5, 16, 21, 29};
+  fd = dial(r.port);
+  size_t at = 0;
+  for (size_t i = 0; i < sizeof CUTS / sizeof *CUTS; i++) {
+    say_n(fd, h + at, CUTS[i] - at);
+    at = CUTS[i];
+    pause_ms(30);
+  }
+  say_n(fd, h + at, n + sizeof PEER - 1 - at);
+  CSERVE_TEST_ASSERT(answers(fd, "\r\n\r\n4 192.0.2.7"),
+                     "a header in five pieces: the same");
+
+  fd = dial(r.port);
+  say(fd, PEER);
+  CSERVE_TEST_ASSERT(shut_out(fd), "no header from the relay: closed");
+
+  long t = cserve_net_now();
+  fd = dial(r.port);
+  say_n(fd, h, 20);
+  int out = shut_out(fd);
+  long took = cserve_net_now() - t;
+  CSERVE_TEST_ASSERT(out && took >= 350 && took < 2000,
+                     "a header never finished: closed at its deadline (%ld ms)",
+                     took);
+
+  char big[16];
+  memcpy(big, h, sizeof big);
+  big[14] = 0x7f;
+  fd = dial(r.port);
+  say_n(fd, big, sizeof big);
+  t = cserve_net_now();
+  out = shut_out(fd);
+  CSERVE_TEST_ASSERT(out && cserve_net_now() - t < 300,
+                     "a header that says it's too long: closed at once");
+
+  memcpy(big, h, sizeof big);
+  big[12] = 0x20;
+  big[13] = big[14] = big[15] = 0;
+  fd = dial(r.port);
+  say_n(fd, big, sizeof big);
+  CSERVE_TEST_ASSERT(shut_out(fd), "the relay's health check: closed quietly");
+
+  fd = dial_from(2, r.port);
+  say(fd, PEER);
+  CSERVE_TEST_ASSERT(answers(fd, "\r\n\r\n4 127.0.0.2"),
+                     "a stranger past the relay: served, under its own "
+                     "address");
+  fd = dial_from(2, r.port);
+  say_n(fd, h, n + sizeof PEER - 1);
+  size_t len;
+  int closed;
+  char *got = drain(fd, 2000, &len, &closed);
+  CSERVE_TEST_ASSERT(closed && !strstr(got, "192.0.2.7") &&
+                         !strstr(got, " 200 "),
+                     "a stranger with a header: not believed, refused");
+  free(got);
+  close(fd);
+
+  /* per_addr is 2: by the visitor's network, not the relay's */
+  int held[4];
+  for (int i = 0; i < 4; i++) {
+    held[i] = relayed(r.port, 20 + i / 2);
+  }
+  pause_ms(50);
+  CSERVE_TEST_ASSERT(cserve_loop_conns(r.loop) == 4,
+                     "two visitors, two connections each: all four held");
+  CSERVE_TEST_ASSERT(shut_out(relayed(r.port, 20)),
+                     "a third from one of them: closed");
+  fd = relayed(r.port, 22);
+  say(fd, PEER);
+  CSERVE_TEST_ASSERT(answers(fd, "192.0.2.22"), "another visitor: served");
+  for (int i = 0; i < 4; i++) {
+    close(held[i]);
+  }
+
+  /* a quarter of max_conns (6) may wait for a header */
+  int quiet[6];
+  for (int i = 0; i < 6; i++) {
+    quiet[i] = dial(r.port);
+  }
+  pause_ms(50);
+  t = cserve_net_now();
+  out = shut_out(dial(r.port));
+  CSERVE_TEST_ASSERT(out && cserve_net_now() - t < 250,
+                     "a seventh connection waiting for its header: closed at "
+                     "once");
+  int gone = 0;
+  for (int i = 0; i < 6; i++) {
+    gone += shut_out(quiet[i]);
+  }
+  fd = relayed(r.port, 23);
+  say(fd, PEER);
+  CSERVE_TEST_ASSERT(gone == 6 && answers(fd, "192.0.2.23"),
+                     "the six let go at their deadline, and room again");
+
+  fd = dial(r.port); /* waiting when the loop stops */
+  pause_ms(30);
+  t = cserve_net_now();
+  stop(&r);
+  CSERVE_TEST_ASSERT(cserve_net_now() - t < 300 && shut_out(fd),
+                     "a stop doesn't wait for a header");
+
+  char err[200];
+  cfg.relay = "relay.test";
+  CSERVE_TEST_ASSERT(!cserve_loop_new(&cfg, err, sizeof err),
+                     "a relay that is no address: no loop (%s)", err);
+}
+
+static void test_relay_tls(void) {
+  char err[200] = "";
+  CSERVE_TLS_SERVER *srv =
+      cserve_tls_server_new("tests/data/pki/server.crt",
+                            "tests/data/pki/server.key", NULL, err, sizeof err);
+  CSERVE_TLS_CLIENT *cl = cserve_tls_client_new("tests/data/pki/ca.crt", NULL,
+                                                NULL, err, sizeof err);
+  RUN r;
+  CSERVE_LOOP_CONFIG cfg = {.relay = "127.0.0.1"};
+  if (!srv || !cl || start(&r, cfg, srv) != 0) {
+    CSERVE_TEST_ASSERT(0, "a TLS loop behind a relay started (%s)", err);
+    cserve_tls_server_free(srv);
+    cserve_tls_client_free(cl);
+    return;
+  }
+  int fd = relayed(r.port, 9);
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+  long deadline = cserve_net_now() + 30000;
+  CSERVE_TLS *t =
+      cserve_tls_connect(fd, "localhost", cl, deadline, err, sizeof err);
+  char got[2048] = "";
+  size_t len = 0;
+  if (t && cserve_tls_write(t, PEER, sizeof PEER - 1, deadline, err,
+                            sizeof err) == 0) {
+    for (ssize_t k; len < sizeof got - 1 &&
+                    (k = cserve_tls_read(t, got + len, sizeof got - 1 - len,
+                                         deadline, err, sizeof err)) > 0;) {
+      len += (size_t)k;
+    }
+  }
+  got[len] = '\0';
+  CSERVE_TEST_ASSERT(strstr(got, "\r\n\r\n4 192.0.2.9"),
+                     "the header in the clear, then TLS: the visitor's "
+                     "address");
+  cserve_tls_close(t);
+  close(fd);
+  stop(&r);
+  cserve_tls_server_free(srv);
+  cserve_tls_client_free(cl);
+}
+
 static void test_stop(void) {
   RUN r;
   CSERVE_LOOP_CONFIG cfg = {0};
@@ -662,13 +892,16 @@ int main(void) {
   test_limits();
   test_lane();
   test_tls();
+  test_relay();
+  test_relay_tls();
   test_stop();
   pthread_mutex_lock(&g_log_lock);
-  CSERVE_TEST_ASSERT(strstr(g_log, "GET /hi 200 8 ") &&
-                         strstr(g_log, "POST /echo 200 11 ") &&
-                         strstr(g_log, " v4\n") && !strstr(g_log, "127.0.0.1"),
-                     "the access log: method, path, status, bytes, family -- "
-                     "and no address");
+  CSERVE_TEST_ASSERT(
+      strstr(g_log, "GET /hi 200 8 ") && strstr(g_log, "POST /echo 200 11 ") &&
+          strstr(g_log, " v4\n") && !strstr(g_log, "127.0.0.1") &&
+          !strstr(g_log, "192.0.2."),
+      "the access log: method, path, status, bytes, family -- "
+      "and no address");
   pthread_mutex_unlock(&g_log_lock);
   return cserve_test_summary();
 }

@@ -6,7 +6,12 @@ passes when that client is answered every time, promptly, and the host
 ends cleanly on SIGTERM with nothing from a sanitizer in its log.
 
     make abuse                         # under ASan+UBSan, then TSan
-    python3 -I tools/abuse.py build/O2/bin [--prompt SECONDS]
+    python3 -I tools/abuse.py build/O2/bin [--prompt SECONDS] [--relay]
+
+--relay is the same behind a TCP relay: the host is told --proxy-from
+127.0.0.1, every connection comes from there, and the address it's for is
+in a PROXY v2 header, as HAProxy's send-proxy-v2 says it. So the limits
+must hold by what the header says, and there's one attack more (headers).
 
 Attackers bind to their own loopback addresses (127.0.0.2 and up), each
 of them a network to the loop (an IPv4 address whole), so the per-network
@@ -25,12 +30,15 @@ limit sees them as strangers do; the good client is 127.0.0.1.
   streams       400 streams opened from 20 networks and never read: as
                 many as the cap (256) and the per-network limit let in,
                 503 for the rest, none of it holding a worker
+  headers       (--relay) 200 connections that send half a header, made
+                again as the host drops them
 """
 import os
 import resource
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -42,6 +50,7 @@ PROMPT = 3.0
 # ... and within this during a password flood, under any sanitizer: the
 # slow lane keeps half the workers for pages
 LANE_PROMPT = 1.0
+RELAY = False  # --relay
 GOOD = ("GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
 WRONG = "aGVsbG86d3Jvbmc="  # hello:wrong
 RIGHT = "aGVsbG86b3BlbiBzZXNhbWU="  # hello:open sesame
@@ -50,7 +59,8 @@ RIGHT = "aGVsbG86b3BlbiBzZXNhbWU="  # hello:open sesame
 def start(bin_dir, root, data, log):
     host = subprocess.Popen(
         [os.path.join(bin_dir, "cserve-static"), "--listen", "127.0.0.1:0",
-         "--root", root, "--app", "hello", "--data", data],
+         "--root", root, "--app", "hello", "--data", data] +
+        (["--proxy-from", "127.0.0.1"] if RELAY else []),
         stdout=subprocess.PIPE, stderr=log, text=True)
     line = host.stdout.readline()
     if not line:
@@ -58,11 +68,20 @@ def start(bin_dir, root, data, log):
     return host, int(line.rsplit(":", 1)[1])
 
 
+def header(src):
+    """a PROXY v2 header: TCP over IPv4, from src"""
+    return (b"\r\n\r\n\0\r\nQUIT\n\x21\x11" +
+            struct.pack("!H4s4sHH", 12, socket.inet_aton(src),
+                        socket.inet_aton("127.0.0.1"), 40000, 443))
+
+
 def dial(port, src="127.0.0.1", timeout=10):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(timeout)
-    s.bind((src, 0))
+    s.bind(("127.0.0.1" if RELAY else src, 0))
     s.connect(("127.0.0.1", port))
+    if RELAY:
+        s.sendall(header(src))
     return s
 
 
@@ -214,14 +233,32 @@ def streams(port, held, stop):
     stop.wait()
 
 
+def headers(port, held, stop):
+    while not stop.is_set():
+        for s in held:
+            s.close()
+        held.clear()
+        for _ in range(200):
+            try:
+                s = socket.create_connection(("127.0.0.1", port), 10)
+                held.append(s)
+                s.sendall(header(src(0))[:20])
+            except OSError:
+                pass
+        stop.wait(1)
+
+
 def main():
-    global PROMPT
+    global PROMPT, RELAY
     args = sys.argv[1:]
+    if "--relay" in args:
+        RELAY = True
+        args.remove("--relay")
     if len(args) == 3 and args[1] == "--prompt":
         PROMPT = float(args[2])
         args = args[:1]
     if len(args) != 1:
-        raise SystemExit("usage: tools/abuse.py BIN [--prompt SECONDS]")
+        raise SystemExit("usage: tools/abuse.py BIN [--prompt SECONDS] [--relay]")
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
     scratch = tempfile.mkdtemp(prefix="cserve-abuse-")
@@ -243,7 +280,9 @@ def main():
                                     ("flood", flood, None),
                                     ("pool", pool, LANE_PROMPT),
                                     ("parked", parked, None),
-                                    ("streams", streams, None)]:
+                                    ("streams", streams, None)] + (
+                                        [("headers", headers, None)]
+                                        if RELAY else []):
             ok = run_attack(name, port, attack, bound=bound) and ok
             time.sleep(0.5)
     finally:

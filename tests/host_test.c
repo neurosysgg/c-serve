@@ -603,6 +603,14 @@ static void bound(const char *bin) {
   CSERVE_TEST_ASSERT(start(&h, bin, crlf, &status) != 0 && status == 2 &&
                          start(&h, bin, blank, &status) != 0 && status == 2,
                      "--server that would end its header, or empty: usage");
+  const char *name[] = {"--listen",     "127.0.0.1:0", "--root", g_root,
+                        "--proxy-from", "relay.test",  NULL};
+  const char *two[] = {"--listen",     "127.0.0.1:0",  "--root",
+                       g_root,         "--proxy-from", "10.66.0.1",
+                       "--proxy-from", "10.66.0.2",    NULL};
+  CSERVE_TEST_ASSERT(start(&h, bin, name, &status) != 0 && status == 1 &&
+                         start(&h, bin, two, &status) != 0 && status == 2,
+                     "--proxy-from a name: refused; given twice: usage");
 }
 
 static void test_hosts(void) {

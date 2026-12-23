@@ -8,6 +8,7 @@
 #include "heap.h"
 #include "loop.h"
 #include "pool.h"
+#include "relay.h"
 #include "wake.h"
 
 #include <stdatomic.h>
@@ -26,6 +27,7 @@
 #define LINGER_MAX (256 * 1024)
 
 enum {
+  S_RELAY, /* the relay's connection, its PROXY header not in yet */
   S_HANDSHAKE,
   S_HEAD,
   S_BODY,
@@ -53,6 +55,7 @@ enum { K_LISTEN = 1, K_POOL, K_STOP, K_CONN, K_WATCH, K_WAKE };
 typedef struct {
   CSERVE_HEAP_NODE timer; /* first: the heap's node is its connection */
   int slot, fd, state;
+  int ls; /* the listener it came in on */
   unsigned gen;
   uint32_t events; /* what epoll waits for on it now */
   int dead;        /* closed while the pool had it: freed when it's back */
@@ -93,6 +96,9 @@ struct CSERVE_LOOP {
   CSERVE_HEAP heap;
   CONN **conns;
   int *free_slots, nfree, parked;
+  int has_relay; /* relay is set (the config's) */
+  CSERVE_RELAY_ADDR relay;
+  int unheard;       /* connections in S_RELAY */
   int slow_out;      /* slow requests the pool has (the loop's thread only) */
   int streams;       /* replies streaming now */
   CSERVE_WAKE *wake; /* streams woken from other threads */

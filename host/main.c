@@ -324,7 +324,7 @@ static int usage(void) {
           "       [--app NAME|PATH.so [--for HOST]... [--app-root DIR]]...\n"
           "       [--data DIR] [--workers N]\n"
           "       [--max-conns N] [--per-addr N] [--no-tarpit]\n"
-          "       [--server NAME] [-v]\n");
+          "       [--proxy-from ADDR] [--server NAME] [-v]\n");
   return 2;
 }
 
@@ -457,6 +457,9 @@ int main(int argc, char **argv) {
     } else if (!strcmp(a, "--per-addr") && more &&
                count(argv[i + 1], 1 << 20, &cfg.per_addr) == 0) {
       i++;
+    } else if (!strcmp(a, "--proxy-from") && more && !cfg.relay) {
+      /* one relay: a second address would be a second one believed */
+      cfg.relay = argv[++i];
     } else if (!strcmp(a, "--server") && more && server_ok(argv[i + 1])) {
       /* no Server header unless asked: what runs here is no stranger's
        * business */

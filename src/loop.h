@@ -36,6 +36,16 @@
  * before it goes; past parked_max of those at once, the connection is
  * closed instead -- never answered early.
  *
+ * Behind a TCP relay (relay set) every connection has the relay's address,
+ * so one from there must begin with a PROXY v2 header (relay.h), ahead of
+ * TLS, and is then the visitor's it names: per_addr, peer, peer_family and
+ * peer_net all go by that. Without a valid header within relay_ms it is
+ * closed, never served under the relay's own address; so is one past a
+ * quarter of max_conns still waiting for theirs, and a health check (the
+ * LOCAL command), once read. The header is believed from that one address
+ * alone: anyone else is served as without a relay, and a header from them
+ * is a bad request.
+ *
  * Every reply is said in one access-log line (log.h, CSERVE_LOG_INFO):
  * the method, the path without its query, the status, the body's bytes,
  * the milliseconds, and the address family -- never the address. */
@@ -60,10 +70,13 @@ typedef struct {
    * the workers, queued or running; past that a 503 with Retry-After at
    * once, so a flood of them never makes a page wait. NULL: none is */
   int (*slow)(const CSERVE_HTTPD_REQ *r, void *ud);
-  int streams_max;  /* streams open at once (httpd.h's stream; 256): past
-                       it a stream is refused with a 503 before its head */
-  int heartbeat_ms; /* a waiting stream is pulled at least this often, so
-                       it can say something to keep the line (25 s) */
+  int streams_max;   /* streams open at once (httpd.h's stream; 256): past
+                        it a stream is refused with a 503 before its head */
+  int heartbeat_ms;  /* a waiting stream is pulled at least this often, so
+                        it can say something to keep the line (25 s) */
+  const char *relay; /* the relay's IP address, for every listener (NULL:
+                        none); read by cserve_loop_new() alone */
+  int relay_ms;      /* for its header, from the accept (5 s) */
 } CSERVE_LOOP_CONFIG;
 
 typedef struct CSERVE_LOOP CSERVE_LOOP;

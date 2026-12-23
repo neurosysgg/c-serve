@@ -81,6 +81,7 @@ void cserve_loop_close(CSERVE_LOOP *l, CONN *c) {
   if (c->state == S_PARKED) {
     l->parked--;
   }
+  l->unheard -= c->state == S_RELAY;
   cserve_httpd_release(&c->rep);
   free(c->body);
   free(c->pull_buf);
@@ -485,6 +486,110 @@ static void do_handshake(CSERVE_LOOP *l, CONN *c) {
   do_read(l, c);
 }
 
+/* the address's network (an IPv4 address, an IPv6 /64) into net: its
+ * family, 4 or 6; 0 for anything else */
+static int addr_net(const struct sockaddr_storage *sa, unsigned char net[16]) {
+  memset(net, 0, 16);
+  if (sa->ss_family == AF_INET) {
+    memcpy(net, &((const struct sockaddr_in *)sa)->sin_addr, 4);
+    return 4;
+  }
+  if (sa->ss_family == AF_INET6) {
+    const struct in6_addr *a = &((const struct sockaddr_in6 *)sa)->sin6_addr;
+    if (IN6_IS_ADDR_V4MAPPED(a)) {
+      memcpy(net, a->s6_addr + 12, 4);
+      return 4;
+    }
+    memcpy(net, a->s6_addr, 8);
+    return 6;
+  }
+  return 0;
+}
+
+static int from_net(const CSERVE_LOOP *l, int family,
+                    const unsigned char net[16]) {
+  int n = 0;
+  for (int i = 0; i < l->cfg.max_conns; i++) {
+    const CONN *c = l->conns[i];
+    n += c && c->family == family && !memcmp(c->net, net, 16);
+  }
+  return n;
+}
+
+/* c is sa's, if its network has room: 0, or -1. (c itself isn't counted:
+ * its family is still 0.) */
+static int belongs_to(const CSERVE_LOOP *l, CONN *c,
+                      const struct sockaddr_storage *sa) {
+  unsigned char net[16];
+  int family = addr_net(sa, net);
+  if (from_net(l, family, net) >= l->cfg.per_addr) {
+    return -1;
+  }
+  c->family = family;
+  memcpy(c->net, net, sizeof net);
+  cserve_listen_peer(sa, c->peer, sizeof c->peer);
+  return 0;
+}
+
+/* whose it is is known: its first bytes of TLS or HTTP waited for. 0, or
+ * -1 (no memory for its TLS) */
+static int begin(CSERVE_LOOP *l, CONN *c) {
+  CSERVE_TLS_SERVER *tls = l->ls[c->ls].tls;
+  char err[200];
+  if (tls && !(c->tls = cserve_tls_server_start(c->fd, tls, err, sizeof err))) {
+    return -1;
+  }
+  c->state = tls ? S_HANDSHAKE : S_HEAD;
+  cserve_loop_due(l, c, l->cfg.timeout_ms);
+  return 0;
+}
+
+/* The relay's header, and not a byte past it: the next is the visitor's.
+ * Then the connection is theirs, counted under their network. */
+static void do_relay(CSERVE_LOOP *l, CONN *c) {
+  char err[200];
+  size_t want = CSERVE_RELAY_FIXED;
+  for (;;) {
+    if (c->in_len >= CSERVE_RELAY_FIXED) {
+      long size = cserve_relay_size(c->in, err, sizeof err);
+      if (size < 0) {
+        cserve_logf(CSERVE_LOG_WARN, "from the relay: %s", err);
+        cserve_loop_close(l, c);
+        return;
+      }
+      want = (size_t)size;
+    }
+    if (c->in_len == want) {
+      break;
+    }
+    long n = cserve_loop_recv(c, c->in + c->in_len, want - c->in_len);
+    if (n == CSERVE_TLS_WANT_READ) {
+      return;
+    }
+    if (n <= 0) {
+      cserve_loop_close(l, c);
+      return;
+    }
+    c->in_len += (size_t)n;
+  }
+  struct sockaddr_storage sa;
+  int r = cserve_relay_read(c->in, c->in_len, &sa, err, sizeof err);
+  if (r < 0) {
+    cserve_logf(CSERVE_LOG_WARN, "from the relay: %s", err);
+  }
+  /* 0: the relay's own health check, answered by having been accepted */
+  if (r <= 0 || belongs_to(l, c, &sa) != 0) {
+    cserve_loop_close(l, c);
+    return;
+  }
+  c->in_len = 0;
+  l->unheard--;
+  c->state = S_HEAD; /* no longer counted as waiting, if begin() fails */
+  if (begin(l, c) != 0) {
+    cserve_loop_close(l, c);
+  }
+}
+
 static void on_conn(CSERVE_LOOP *l, CONN *c, uint32_t ev) {
   /* a hang-up while nothing is read or written: no one to answer */
   if ((ev & EPOLLERR) ||
@@ -494,6 +599,9 @@ static void on_conn(CSERVE_LOOP *l, CONN *c, uint32_t ev) {
     return;
   }
   switch (c->state) {
+  case S_RELAY:
+    do_relay(l, c);
+    break;
   case S_HANDSHAKE:
     do_handshake(l, c);
     break;
@@ -584,34 +692,9 @@ static void on_deadline(CSERVE_LOOP *l, CONN *c) {
   cserve_loop_close(l, c);
 }
 
-/* the address's network (an IPv4 address, an IPv6 /64) into net: its
- * family, 4 or 6; 0 for anything else */
-static int addr_net(const struct sockaddr_storage *sa, unsigned char net[16]) {
-  memset(net, 0, 16);
-  if (sa->ss_family == AF_INET) {
-    memcpy(net, &((const struct sockaddr_in *)sa)->sin_addr, 4);
-    return 4;
-  }
-  if (sa->ss_family == AF_INET6) {
-    const struct in6_addr *a = &((const struct sockaddr_in6 *)sa)->sin6_addr;
-    if (IN6_IS_ADDR_V4MAPPED(a)) {
-      memcpy(net, a->s6_addr + 12, 4);
-      return 4;
-    }
-    memcpy(net, a->s6_addr, 8);
-    return 6;
-  }
-  return 0;
-}
-
-static int from_net(const CSERVE_LOOP *l, int family,
-                    const unsigned char net[16]) {
-  int n = 0;
-  for (int i = 0; i < l->cfg.max_conns; i++) {
-    const CONN *c = l->conns[i];
-    n += c && c->family == family && !memcmp(c->net, net, 16);
-  }
-  return n;
+/* how many of the relay's connections may wait for their header at once */
+static int unheard_max(const CSERVE_LOOP *l) {
+  return l->cfg.max_conns / 4 > 0 ? l->cfg.max_conns / 4 : 1;
 }
 
 static void on_accept(CSERVE_LOOP *l, int i) {
@@ -623,15 +706,13 @@ static void on_accept(CSERVE_LOOP *l, int i) {
     if (fd < 0) {
       return; /* none left (or the next readiness tries again) */
     }
-    unsigned char net[16];
-    int family = addr_net(&sa, net);
+    int relayed = l->has_relay && cserve_relay_is(&l->relay, &sa);
+    CONN *c = NULL;
     if (l->live >= l->cfg.max_conns || l->nfree == 0 ||
-        from_net(l, family, net) >= l->cfg.per_addr) {
-      close(fd);
-      continue;
-    }
-    CONN *c = calloc(1, sizeof *c);
-    if (!c) {
+        (relayed && l->unheard >= unheard_max(l)) ||
+        !(c = calloc(1, sizeof *c)) ||
+        (!relayed && belongs_to(l, c, &sa) != 0)) {
+      free(c);
       close(fd);
       continue;
     }
@@ -639,9 +720,7 @@ static void on_accept(CSERVE_LOOP *l, int i) {
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     c->timer = (CSERVE_HEAP_NODE)CSERVE_HEAP_NODE_INIT;
     c->fd = fd;
-    c->family = family;
-    memcpy(c->net, net, sizeof net);
-    cserve_listen_peer(&sa, c->peer, sizeof c->peer);
+    c->ls = i;
     c->slot = l->free_slots[--l->nfree];
     c->gen = ++l->gen;
     l->conns[c->slot] = c;
@@ -651,17 +730,20 @@ static void on_accept(CSERVE_LOOP *l, int i) {
     c->t0 = cserve_net_now();
     struct epoll_event ev = {.events = EPOLLIN,
                              .data.u64 = TAG(K_CONN, c->gen, c->slot)};
-    char err[200];
-    if (epoll_ctl(l->ep, EPOLL_CTL_ADD, fd, &ev) != 0 ||
-        (l->ls[i].tls && !(c->tls = cserve_tls_server_start(
-                               fd, l->ls[i].tls, err, sizeof err)))) {
+    if (epoll_ctl(l->ep, EPOLL_CTL_ADD, fd, &ev) != 0) {
       cserve_loop_close(l, c);
       continue;
     }
-    if (c->tls) {
-      c->state = S_HANDSHAKE;
+    if (relayed) {
+      c->state = S_RELAY;
+      l->unheard++;
+      cserve_loop_due(l, c, l->cfg.relay_ms);
+      /* mostly it's here already: read now, so a burst of accepts doesn't
+       * count as so many waiting */
+      do_relay(l, c);
+    } else if (begin(l, c) != 0) {
+      cserve_loop_close(l, c);
     }
-    cserve_loop_due(l, c, l->cfg.timeout_ms);
   }
 }
 
@@ -677,8 +759,9 @@ static void begin_stop(CSERVE_LOOP *l, int stop_fd) {
   }
   for (int i = 0; i < l->cfg.max_conns; i++) {
     CONN *c = l->conns[i];
-    if (c && (c->state == S_HANDSHAKE || c->state == S_PARKED ||
-              c->state == S_STREAM || (c->state == S_HEAD && c->in_len == 0))) {
+    if (c && (c->state == S_RELAY || c->state == S_HANDSHAKE ||
+              c->state == S_PARKED || c->state == S_STREAM ||
+              (c->state == S_HEAD && c->in_len == 0))) {
       cserve_loop_close(l, c);
     }
   }
@@ -706,7 +789,14 @@ CSERVE_LOOP *cserve_loop_new(const CSERVE_LOOP_CONFIG *cfg, char *err,
   c->parked_max = c->parked_max > 0 ? c->parked_max : 256;
   c->streams_max = c->streams_max > 0 ? c->streams_max : 256;
   c->heartbeat_ms = c->heartbeat_ms > 0 ? c->heartbeat_ms : 25000;
+  c->relay_ms = c->relay_ms > 0 ? c->relay_ms : 5000;
   l->ep = -1;
+  l->has_relay = c->relay != NULL;
+  if (c->relay && cserve_relay_addr(c->relay, &l->relay, err, err_cap) != 0) {
+    cserve_loop_free(l);
+    return NULL;
+  }
+  c->relay = NULL; /* the caller's string, not kept */
   /* every connection is an fd, and a listener that can't accept for want
    * of one stays readable: the loop would spin. So there's room for all
    * of them, or the loop doesn't start. */

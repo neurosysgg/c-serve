@@ -24,7 +24,10 @@
  * holds no '/', no '.', and nothing that would leave its directory; 11 =
  * an ACME server's JSON (acme_client.c) read as a directory, an order, an
  * authorization and a problem: what's taken has https:// URLs and a
- * base64url token, and nothing faults. Any other first byte: as 3. */
+ * base64url token, and nothing faults; 12 = a relay's PROXY v2 header
+ * (relay.c), read in the loop's two steps: a size within its limit, a
+ * visitor only with an IPv4 or IPv6 address, a refusal only with why.
+ * Any other first byte: as 3. */
 #include "fuzz.h"
 
 #include "acme.h"
@@ -32,6 +35,7 @@
 #include "coding.h"
 #include "http.h"
 #include "httpd.h"
+#include "relay.h"
 #include "route.h"
 #include "static.h"
 #include "tls.h"
@@ -527,6 +531,33 @@ static void acme_objects(const uint8_t *data, size_t size) {
   free(s);
 }
 
+static void relay(const uint8_t *data, size_t size) {
+  if (size < CSERVE_RELAY_FIXED) {
+    return; /* the loop asks nothing before it has these */
+  }
+  char err[200] = "";
+  /* its own allocations, so reading past one is caught */
+  char *fixed = malloc(CSERVE_RELAY_FIXED);
+  memcpy(fixed, data, CSERVE_RELAY_FIXED);
+  long want = cserve_relay_size(fixed, err, sizeof err);
+  free(fixed);
+  FUZZ_CHECK(want == -1 ||
+                 (want >= CSERVE_RELAY_FIXED && want <= CSERVE_RELAY_MAX),
+             "a header of %ld bytes", want);
+  FUZZ_CHECK(want > 0 || err[0], "a refused size without why");
+  size_t len = want > 0 && (size_t)want < size ? (size_t)want : size;
+  char *h = malloc(len);
+  memcpy(h, data, len);
+  struct sockaddr_storage sa;
+  err[0] = '\0';
+  int r = cserve_relay_read(h, len, &sa, err, sizeof err);
+  free(h);
+  FUZZ_CHECK(r < 0 || (long)len == want, "read at %zu, not %ld", len, want);
+  FUZZ_CHECK(r >= 0 || err[0], "a refused header without why");
+  FUZZ_CHECK(r != 1 || sa.ss_family == AF_INET || sa.ss_family == AF_INET6,
+             "a visitor with no address");
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   if (size == 0) {
     return 0;
@@ -553,6 +584,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     names(data + 1, size - 1);
   } else if (data[0] == 11) {
     acme_objects(data + 1, size - 1);
+  } else if (data[0] == 12) {
+    relay(data + 1, size - 1);
   } else {
     request(data + 1, size - 1);
   }

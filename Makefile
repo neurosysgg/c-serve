@@ -98,7 +98,7 @@ SRC = $(wildcard src/*.c) $(KIT_SRC)
 # it); the client is net.c
 SERVE_SRC = src/listen.c src/httpd.c src/static.c src/cgi.c src/process.c \
 	src/log.c src/route.c src/policy.c src/heap.c src/pool.c src/loop.c src/tarpit.c \
-	src/acme.c src/wake.c src/stream.c
+	src/acme.c src/wake.c src/stream.c src/relay.c
 CLIENT_SRC = $(filter-out $(SERVE_SRC) $(KIT_SRC),$(SRC))
 TESTS = $(patsubst tests/%_test.c,%,$(wildcard tests/*_test.c))
 FUZZERS = $(patsubst fuzz/%.c,%,$(filter-out fuzz/fuzz.h,$(wildcard fuzz/*.c)))
@@ -229,12 +229,15 @@ $(BIN)/fuzz-%: $(call obj,fuzz/%.c) $(call obj,$(SRC))
 	@mkdir -p $(@D)
 	$(CC) -fsanitize=fuzzer,address,undefined $^ $(LDLIBS) -o $@
 
-# the host attacked (tools/abuse.py), under each sanitizer
+# the host attacked (tools/abuse.py), on its own and behind a relay, under
+# each sanitizer
 abuse:
 	$(MAKE) --no-print-directory -j$(shell nproc) SAN=1 TSAN= STATIC_APPS=hello all
 	python3 -I tools/abuse.py build/O2-san/bin --prompt 12
+	python3 -I tools/abuse.py build/O2-san/bin --prompt 12 --relay
 	$(MAKE) --no-print-directory -j$(shell nproc) SAN= TSAN=1 STATIC_APPS=hello all
 	python3 -I tools/abuse.py build/O2-tsan/bin --prompt 12
+	python3 -I tools/abuse.py build/O2-tsan/bin --prompt 12 --relay
 
 # the certificates against Pebble (tools/acme.sh says how to get it)
 acme:
