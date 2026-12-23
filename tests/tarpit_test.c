@@ -2,10 +2,10 @@
  * a request during the wait making it longer, the decay, a success
  * clearing the account and not the network, keys apart by account and
  * by network (an IPv6 /64 as one), the network's own count past its free
- * failures, and a full table giving up the entry with the least wait --
- * so a flood of junk keys can't wash a real penalty away. kit/login.c on
- * top: the 429 and its Retry-After, the reply held back, a peer nobody
- * named left alone. */
+ * failures, an IPv6 /48's past its own, and a full table giving up the entry
+ * with the least wait -- so a flood of junk keys can't wash a real penalty
+ * away. kit/login.c on top: the 429 and its Retry-After, the reply held back, a
+ * peer nobody named left alone. */
 #include "tarpit.h"
 
 #include "login.h"
@@ -99,6 +99,48 @@ static void test_network(void) {
   cserve_tarpit_free(t);
 }
 
+/* a /48's own count: guesses from a /64 each */
+static void test_site(void) {
+  char err[200];
+  CSERVE_TARPIT *t = cserve_tarpit_new(4096, now, err, sizeof err);
+  CSERVE_TARPIT_API a = cserve_tarpit_api(t);
+  unsigned char net[16], other[16];
+  memcpy(net, NET6, 16);
+  memcpy(other, NET6, 16);
+  other[5] = 1; /* the next /48 */
+  long w = 0;
+  for (int i = 0; i < CSERVE_TARPIT_SITE_FREE; i++) {
+    net[6] = 1;
+    net[7] = (unsigned char)i;
+    w = a.failed(t, 6, net, "demo");
+  }
+  net[6] = 2;
+  CSERVE_TEST_ASSERT(w == BASE && a.waiting(t, 6, net, "demo", 0) == 0,
+                     "a /64 for each guess: the /48's free failures cost each "
+                     "its first step only");
+  (void)a.failed(t, 6, net, "demo");
+  net[6] = 3;
+  w = a.failed(t, 6, net, "demo");
+  net[6] = 4;
+  CSERVE_TEST_ASSERT(w == 2 * BASE &&
+                         a.waiting(t, 6, net, "untried", 1) == 2 * BASE &&
+                         a.waiting(t, 6, net, "untried", 0) == 2 * BASE,
+                     "past them every /64 of it waits, and longer each time "
+                     "(%ld), but not for asking",
+                     w);
+  CSERVE_TEST_ASSERT(a.waiting(t, 6, other, "demo", 0) == 0,
+                     "the next /48 doesn't");
+  unsigned char v4[16] = {192, 0, 2, 1};
+  for (int i = 0; i <= CSERVE_TARPIT_SITE_FREE; i++) {
+    v4[3] = (unsigned char)i;
+    (void)a.failed(t, 4, v4, "demo");
+  }
+  v4[3] = 200;
+  CSERVE_TEST_ASSERT(a.waiting(t, 4, v4, "demo", 0) == 0,
+                     "an IPv4 address answers for itself alone");
+  cserve_tarpit_free(t);
+}
+
 static void test_flood(void) {
   char err[200];
   /* one set: every key competes for 8 entries */
@@ -166,6 +208,7 @@ int main(void) {
   test_doubling();
   test_decay();
   test_network();
+  test_site();
   test_flood();
   test_kit();
   return cserve_test_summary();

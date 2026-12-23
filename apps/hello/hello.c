@@ -143,7 +143,9 @@ static void hello_file(const CSERVE_HTTPD_REQ *r, const char *body,
   }
   cserve_basic_credentials(auth, user, sizeof user, pass, sizeof pass);
   int user_ok = strcmp(user, "hello") == 0;
-  int pass_ok = cserve_password_matches(DIGEST, pass, strlen(pass));
+  /* no credentials at all: the challenge at once, or anyone could keep
+   * the slow lane full without trying a password */
+  int pass_ok = auth && cserve_password_matches(DIGEST, pass, strlen(pass));
   if (!user_ok || !pass_ok) {
     char realm[160], name[128];
     if (cserve_rawurlencode(cserve_route_param(m, "name"), name, sizeof name) !=

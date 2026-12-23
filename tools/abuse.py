@@ -11,7 +11,8 @@ ends cleanly on SIGTERM with nothing from a sanitizer in its log.
 --relay is the same behind a TCP relay: the host is told --proxy-from
 127.0.0.1, every connection comes from there, and the address it's for is
 in a PROXY v2 header, as HAProxy's send-proxy-v2 says it. So the limits
-must hold by what the header says, and there's one attack more (headers).
+must hold by what the header says, and there are two attacks more (site,
+headers).
 
 Attackers bind to their own loopback addresses (127.0.0.2 and up), each
 of them a network to the loop (an IPv4 address whole), so the per-network
@@ -21,6 +22,8 @@ limit sees them as strangers do; the good client is 127.0.0.1.
   slow-read     a 4 MiB file asked for and never read, 30 times over
   per-network   200 connections from one network (the limit is 32)
   flood         900 idle connections from 30 networks
+  full          1200 idle connections from 60 networks: more than the host
+                holds (1024), so it closes the longest silent for a caller
   pool          200 password checks at once (PBKDF2 each): 200 or 503.
                 They hold at most half the workers (the slow lane), so a
                 page never waits behind them: it must come back within
@@ -30,6 +33,8 @@ limit sees them as strangers do; the good client is 127.0.0.1.
   streams       400 streams opened from 20 networks and never read: as
                 many as the cap (256) and the per-network limit let in,
                 503 for the rest, none of it holding a worker
+  site          (--relay) 1200 idle connections from one IPv6 /48, a /64 for
+                every one: it gets a quarter of the host
   headers       (--relay) 200 connections that send half a header, made
                 again as the host drops them
 """
@@ -73,6 +78,14 @@ def header(src):
     return (b"\r\n\r\n\0\r\nQUIT\n\x21\x11" +
             struct.pack("!H4s4sHH", 12, socket.inet_aton(src),
                         socket.inet_aton("127.0.0.1"), 40000, 443))
+
+
+def header6(net):
+    """the same over IPv6, from 2001:db8:1:NET::1"""
+    return (b"\r\n\r\n\0\r\nQUIT\n\x21\x21" +
+            struct.pack("!H16s16sHH", 36,
+                        socket.inet_pton(socket.AF_INET6, f"2001:db8:1:{net:x}::1"),
+                        socket.inet_pton(socket.AF_INET6, "::1"), 40000, 443))
 
 
 def dial(port, src="127.0.0.1", timeout=10):
@@ -190,6 +203,27 @@ def flood(port, held, stop):
     stop.wait()
 
 
+def full(port, held, stop):
+    for k in range(20):
+        for i in range(60):
+            try:
+                held.append(dial(port, f"127.0.1.{1 + i}"))
+            except OSError:
+                pass
+    stop.wait()
+
+
+def site(port, held, stop):
+    for i in range(1200):
+        try:
+            s = socket.create_connection(("127.0.0.1", port), 10)
+            held.append(s)
+            s.sendall(header6(i))
+        except OSError:
+            pass
+    stop.wait()
+
+
 def pool(port, held, stop):
     req = ("GET /hello-file/f.txt HTTP/1.1\r\nHost: x\r\n"
            f"Authorization: Basic {RIGHT}\r\nConnection: close\r\n\r\n")
@@ -278,10 +312,12 @@ def main():
                                     ("slow-read", slow_read, None),
                                     ("per-network", per_network, None),
                                     ("flood", flood, None),
+                                    ("full", full, None),
                                     ("pool", pool, LANE_PROMPT),
                                     ("parked", parked, None),
                                     ("streams", streams, None)] + (
-                                        [("headers", headers, None)]
+                                        [("site", site, None),
+                                         ("headers", headers, None)]
                                         if RELAY else []):
             ok = run_attack(name, port, attack, bound=bound) and ok
             time.sleep(0.5)

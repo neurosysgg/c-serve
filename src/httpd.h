@@ -53,15 +53,14 @@ int cserve_httpd_parse(char *buf, CSERVE_HTTPD_REQ *r, char *err,
  * threaded server's line reader keeps -- lines end in LF or CRLF, up to
  * 4 empty lines before the request line are skipped, the head ends at
  * the first empty line after it, and no line nor the head as a whole is
- * longer than cap. Each call is handed every byte so far (buf, n: the
- * same bytes as the last call's and maybe more) and f, zeroed before the
- * first, carries where the last one stopped, so each byte is looked at
- * once. The head's lines go into out (cap bytes), each ending in LF and
- * the whole NUL-terminated: what cserve_httpd_parse() takes. 1 when the
- * head is complete (f->pos: the bytes it took, f->len: its length in
- * out), 0 while more bytes are needed, -1 to refuse it: *status says
- * with what (400, 431), or 0 to close without a word (a first line
- * too long to be a request). */
+ * longer than cap, and none holds a NUL. Each call is handed every byte so far
+ * (buf, n: the same bytes as the last call's and maybe more) and f, zeroed
+ * before the first, carries where the last one stopped, so each byte is looked
+ * at once. The head's lines go into out (cap bytes), each ending in LF and the
+ * whole NUL-terminated: what cserve_httpd_parse() takes. 1 when the head is
+ * complete (f->pos: the bytes it took, f->len: its length in out), 0 while more
+ * bytes are needed, -1 to refuse it: *status says with what (400, 431), or 0 to
+ * close without a word (a first line too long to be a request). */
 typedef struct {
   size_t pos; /* buf's bytes looked at */
   size_t len; /* out's */

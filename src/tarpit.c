@@ -29,8 +29,18 @@ struct CSERVE_TARPIT {
   ENTRY *e; /* nsets * WAYS */
 };
 
-/* which of a request's two keys */
-enum { K_ACCOUNT = 'a', K_NETWORK = 'n' };
+/* which of a request's keys: the account's on its network, the network's,
+ * and an IPv6 one's /48's (the first SITE_BYTES of net) */
+enum { K_ACCOUNT = 'a', K_NETWORK = 'n', K_SITE = 's' };
+#define KEYS 3
+#define SITE_BYTES 6
+
+/* a request's keys, in that order, and each one's set */
+typedef struct {
+  int n;
+  int set[KEYS];
+  unsigned char key[KEYS][16];
+} REQ_KEYS;
 
 CSERVE_TARPIT *cserve_tarpit_new(int entries, long (*now)(void), char *err,
                                  size_t err_cap) {
@@ -93,6 +103,18 @@ static int key_of(const CSERVE_TARPIT *t, int kind, int family,
   return (int)(set % (unsigned)t->nsets);
 }
 
+/* a request's keys into k: 0, or -1 */
+static int keys_of(const CSERVE_TARPIT *t, int family, const unsigned char *net,
+                   const char *account, REQ_KEYS *k) {
+  unsigned char site[16] = {0};
+  memcpy(site, net, SITE_BYTES);
+  k->n = family == 6 ? KEYS : KEYS - 1;
+  k->set[0] = key_of(t, K_ACCOUNT, family, net, account, k->key[0]);
+  k->set[1] = key_of(t, K_NETWORK, family, net, NULL, k->key[1]);
+  k->set[2] = k->n > 2 ? key_of(t, K_SITE, family, site, NULL, k->key[2]) : 0;
+  return k->set[0] < 0 || k->set[1] < 0 || k->set[2] < 0 ? -1 : 0;
+}
+
 /* the failures a quiet stretch has taken off */
 static void decay(ENTRY *e, long now) {
   long drops = e->fails > 0 ? (now - e->last) / CSERVE_TARPIT_DECAY_MS : 0;
@@ -152,21 +174,18 @@ static ENTRY *claim(CSERVE_TARPIT *t, int set, const unsigned char key[16],
 
 static long api_waiting(CSERVE_TARPIT *t, int family, const unsigned char *net,
                         const char *account, int extend) {
-  unsigned char ka[16], kn[16];
-  int sa = key_of(t, K_ACCOUNT, family, net, account, ka);
-  int sn = key_of(t, K_NETWORK, family, net, NULL, kn);
-  if (sa < 0 || sn < 0) {
+  REQ_KEYS k;
+  if (keys_of(t, family, net, account, &k) != 0) {
     return 0;
   }
   pthread_mutex_lock(&t->lock);
   long now = t->now(), left = 0;
-  ENTRY *both[2] = {find(t, sa, ka), find(t, sn, kn)};
-  for (int i = 0; i < 2; i++) {
-    ENTRY *e = both[i];
+  for (int i = 0; i < k.n; i++) {
+    ENTRY *e = find(t, k.set[i], k.key[i]);
     if (!e || e->until <= now) {
       continue;
     }
-    if (extend) {
+    if (extend && i < 2) { /* never the /48's (tarpit.h) */
       long until = e->until + CSERVE_TARPIT_BASE_MS;
       e->until = until < now + CSERVE_TARPIT_CAP_MS
                      ? until
@@ -180,23 +199,20 @@ static long api_waiting(CSERVE_TARPIT *t, int family, const unsigned char *net,
 
 static long api_failed(CSERVE_TARPIT *t, int family, const unsigned char *net,
                        const char *account) {
-  unsigned char ka[16], kn[16];
-  int sa = key_of(t, K_ACCOUNT, family, net, account, ka);
-  int sn = key_of(t, K_NETWORK, family, net, NULL, kn);
-  if (sa < 0 || sn < 0) {
+  REQ_KEYS k;
+  if (keys_of(t, family, net, account, &k) != 0) {
     return CSERVE_TARPIT_BASE_MS; /* no key: at least the first step */
   }
   pthread_mutex_lock(&t->lock);
   long now = t->now(), left = 0;
-  const int sets[2] = {sa, sn};
-  const unsigned char *keys[2] = {ka, kn};
-  const int grace[2] = {0, CSERVE_TARPIT_PREFIX_FREE};
-  for (int i = 0; i < 2; i++) {
-    ENTRY *e = claim(t, sets[i], keys[i], now);
+  static const int GRACE[KEYS] = {0, CSERVE_TARPIT_PREFIX_FREE,
+                                  CSERVE_TARPIT_SITE_FREE};
+  for (int i = 0; i < k.n; i++) {
+    ENTRY *e = claim(t, k.set[i], k.key[i], now);
     decay(e, now);
     e->fails++;
     e->last = now;
-    long until = now + wait_for(e->fails, grace[i]);
+    long until = now + wait_for(e->fails, GRACE[i]);
     e->until = until > e->until ? until : e->until;
     left = e->until - now > left ? e->until - now : left;
   }

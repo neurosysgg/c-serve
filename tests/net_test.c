@@ -1322,6 +1322,28 @@ static void test_httpd_parse(void) {
                      "HTML escaped");
 }
 
+/* a NUL in a head: refused where it stands, or the parser would stop at it
+ * and miss the Content-Length behind */
+static void test_frame_nul(void) {
+  static const char *const HEADS[] = {
+      "GET /@ HTTP/1.1\r\nHost: h\r\n\r\n",
+      "POST / HTTP/1.1\r\nHost: h\r\nX: a@b\r\nContent-Length: 3\r\n\r\nabc",
+      "POST / HTTP/1.1\r\nHost: h\r\n@\r\nContent-Length: 3\r\n\r\nabc"};
+  int refused = 0;
+  for (size_t i = 0; i < sizeof HEADS / sizeof *HEADS; i++) {
+    char buf[200], out[512], err[100];
+    size_t n = strlen(HEADS[i]);
+    memcpy(buf, HEADS[i], n);
+    *(char *)memchr(buf, '@', n) = '\0';
+    CSERVE_HTTPD_FRAME f = {0};
+    int status = 0;
+    refused += cserve_httpd_frame(&f, buf, n, out, sizeof out, &status, err,
+                                  sizeof err) == -1 &&
+               status == 400;
+  }
+  CSERVE_TEST_ASSERT(refused == 3, "a NUL in a head: 400 (%d of 3)", refused);
+}
+
 typedef struct {
   CSERVE_TLS_SERVER *tls;
   int conns; /* accepted so far */
@@ -1876,6 +1898,7 @@ int main(void) {
   test_exchanges();
   test_tls_threads();
   test_httpd_parse();
+  test_frame_nul();
   test_server();
   test_mutual();
   return cserve_test_summary();

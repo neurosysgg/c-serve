@@ -12,14 +12,18 @@
  * A key is a network -- an IPv4 address, an IPv6 /64 (httpd.h's
  * peer_family, peer_net) -- with the account tried, and the network on
  * its own too, counted with a higher threshold, so guesses spread over
- * many accounts are slowed as well. Never the account alone: a stranger
- * could lock a friend out with it.
+ * many accounts are slowed as well. An IPv6 network's /48 is counted
+ * besides, with a much higher one: whoever has a /48 has 65536 /64s to
+ * guess from, but some carriers put many customers in one. Never the account
+ * alone: a stranger could lock a friend out with it.
  *
  *   wait = base * 2^(failures - 1), at most cap
  *
- * The network's own count waits only past PREFIX_FREE failures. A count
+ * The network's own count waits only past PREFIX_FREE failures, the /48's
+ * past SITE_FREE; and a request during the /48's wait doesn't lengthen it,
+ * so nobody holds their neighbours out by asking alone. A count
  * drops by one for each DECAY_MS without a failure, and a success clears
- * the account's (not the network's).
+ * the account's (not the network's, nor the /48's).
  *
  * The table is fixed: sets of 8 entries, a key's set picked by a SHA-256
  * of a secret drawn at start and the key, so nobody can aim keys at one
@@ -50,6 +54,7 @@ typedef struct {
 #define CSERVE_TARPIT_CAP_MS (5 * 60 * 1000)
 #define CSERVE_TARPIT_DECAY_MS (10 * 60 * 1000)
 #define CSERVE_TARPIT_PREFIX_FREE 8
+#define CSERVE_TARPIT_SITE_FREE 64
 
 /* a table of (about) entries keys, on clock now (NULL: CLOCK_MONOTONIC
  * ms; a test's own), or NULL with why in err */

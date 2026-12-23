@@ -5,8 +5,9 @@
 #include <sys/types.h>
 
 /* The TLS seam: all of c-serve that knows its TLS library
- * (tls.c: mbedtls 4). A client on a connected, non-blocking socket,
- * checking the server's certificate against the system's CA bundle
+ * (tls.c: mbedtls 4; tls_names.c, the server of many names). A client on a
+ * connected, non-blocking socket, checking the server's certificate against the
+ * system's CA bundle
  * ($SSL_CERT_FILE, or the usual places) and the host name; the same
  * deadline rules as conn.h. */
 
@@ -61,20 +62,30 @@ int cserve_crypto_start(void);
  * cserve_tls_name_ok() takes), each with cert.pem (the chain, the
  * name's own certificate first) and key.pem (its P-256 key). A pair is
  * taken only when the key is the certificate's and the certificate's
- * subjectAltName carries the directory's name; one that isn't fails the
- * whole set. A client that names none of them, or none at all, is
- * refused in the handshake (unrecognized_name): nothing is served to a
- * stranger who asks the address what it is. A directory with no names
- * yet is a set that refuses every handshake -- a box before its first
- * certificate, which a reload then fills. NULL with why in err. */
-CSERVE_TLS_SERVER *cserve_tls_names_new(const char *dir, char *err,
-                                        size_t err_cap);
+ * subjectAltName carries the directory's name; one that isn't is said to
+ * bad and left out, and the other names are served. A client that names none of
+ * them, or none at all, is refused in the handshake (unrecognized_name):
+ * nothing is served to a stranger who asks the address what it is. A directory
+ * with no names yet is a set that refuses every handshake -- a box before its
+ * first certificate, which a reload then fills. NULL with why in err: the
+ * directory can't be read, or holds more than 32 names. */
+
+/* told of each name whose pair didn't load, why, and whether the one it
+ * had before is served on (kept: a reload's alone). NULL: nobody is */
+typedef void CSERVE_TLS_BAD_NAME(void *ud, const char *why, int kept);
+
+CSERVE_TLS_SERVER *cserve_tls_names_new(const char *dir,
+                                        CSERVE_TLS_BAD_NAME *bad, void *ud,
+                                        char *err, size_t err_cap);
 /* the names' directory read again (a certificate renewed): the new set
  * from the next handshake on, while every connection begun under the
- * old set keeps it to its end. A set that doesn't load leaves the old
- * one in place: 0, or -1 with why in err. Only for a server made by
- * cserve_tls_names_new(). */
-int cserve_tls_names_reload(CSERVE_TLS_SERVER *s, char *err, size_t err_cap);
+ * old set keeps it to its end. A name whose pair doesn't load keeps the
+ * one it had, so it holds up no other's renewal; a name whose directory
+ * is gone goes. 0, or -1 with why in err and the old set in place (as
+ * cserve_tls_names_new() fails). Only for a server made by
+ * cserve_tls_names_new(), and from one thread at a time. */
+int cserve_tls_names_reload(CSERVE_TLS_SERVER *s, CSERVE_TLS_BAD_NAME *bad,
+                            void *ud, char *err, size_t err_cap);
 /* how many names the set has now (0 for a one-certificate server) */
 int cserve_tls_names_count(CSERVE_TLS_SERVER *s);
 /* 1 when host (n bytes, any case) is one of the set's names now, else

@@ -300,6 +300,14 @@ static void on_signal(int sig) {
   errno = e;
 }
 
+/* a name whose certificate didn't load, said on stderr, -v or not: the
+ * other names are served, and nothing else would show it */
+static void bad_name(void *ud, const char *why, int kept) {
+  (void)ud;
+  fprintf(stderr, "cserve: %s; %s\n", why,
+          kept ? "the certificate before stays" : "the name is left out");
+}
+
 /* SIGHUP, on the loop's thread: the certificates read again. What it
  * did is said on stderr, -v or not -- a renewal that didn't take must
  * not go unseen. */
@@ -309,7 +317,7 @@ static void on_hup(void *ud) {
   while (read(g_hup[0], drain, sizeof drain) > 0) {
   }
   char err[512];
-  if (cserve_tls_names_reload(H.tls, err, sizeof err) != 0) {
+  if (cserve_tls_names_reload(H.tls, bad_name, NULL, err, sizeof err) != 0) {
     fprintf(stderr, "cserve: SIGHUP: %s; the certificates before stay\n", err);
   } else {
     fprintf(stderr, "cserve: SIGHUP: the certificates read again: %d names\n",
@@ -536,13 +544,14 @@ int main(int argc, char **argv) {
     }
     H.apps[H.napps++] = a;
   }
-  if (certs && !(H.tls = cserve_tls_names_new(certs, err, sizeof err))) {
+  if (certs &&
+      !(H.tls = cserve_tls_names_new(certs, bad_name, NULL, err, sizeof err))) {
     fprintf(stderr, "cserve: TLS: %s\n", err);
     return bail();
   }
   if (H.tls && cserve_tls_names_count(H.tls) == 0) {
     fprintf(stderr,
-            "cserve: %s has no names yet: every handshake is "
+            "cserve: %s has no names yet that load: every handshake is "
             "refused until a SIGHUP finds some\n",
             certs);
   }

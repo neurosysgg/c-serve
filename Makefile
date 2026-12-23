@@ -97,7 +97,7 @@ SRC = $(wildcard src/*.c) $(KIT_SRC)
 # what a server-only host compiles (the static files and the CGI with
 # it); the client is net.c
 SERVE_SRC = src/listen.c src/httpd.c src/static.c src/cgi.c src/process.c \
-	src/log.c src/route.c src/policy.c src/heap.c src/pool.c src/loop.c src/tarpit.c \
+	src/log.c src/route.c src/policy.c src/heap.c src/pool.c src/loop.c src/accept.c src/tarpit.c \
 	src/acme.c src/wake.c src/stream.c src/relay.c
 CLIENT_SRC = $(filter-out $(SERVE_SRC) $(KIT_SRC),$(SRC))
 TESTS = $(patsubst tests/%_test.c,%,$(wildcard tests/*_test.c))

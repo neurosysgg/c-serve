@@ -73,6 +73,8 @@ def http():
             b"\x08\x09POST /p HTTP/1.0\nContent-Length: 3\n\nabc",
             b"\x08\x11GET / HTTP/1.1\r\nX: " + b"a" * 600 + b"\r\n\r\n",
             b"\x08\x01\n\n\n\n\nGET / HTTP/1.1\r\n\r\n",
+            # a NUL that would hide the Content-Length behind it
+            b"\x08\x05POST / HTTP/1.1\r\nX: a\0b\r\nContent-Length: 3\r\n\r\nabc",
             # an Accept-Encoding: lists, q values, the wildcard
             b"\x09gzip, deflate, br",
             b"\x09br;q=1.0, gzip;q=0.8, *;q=0.1",

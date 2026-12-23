@@ -332,6 +332,29 @@ static long ms_now(void) {
   "GET /hello-file/" name " HTTP/1.1\r\nHost: x\r\n" WRONG                     \
   "Connection: close\r\n\r\n"
 
+/* Guesses sent alongside one that is waiting, until one is told to wait
+ * itself: 1, or 0 when none was in 20 s. When the first has failed (its
+ * PBKDF2 done) and its key waits can't be seen from here, and the wait is
+ * a second long, so one guess timed to land in it misses on a busy
+ * machine; each that misses fails too, and doubles the next one's wait. */
+static int guess_until_braked(const HOST *h) {
+  int braked = 0;
+  for (long end = ms_now() + 20000; !braked && ms_now() < end;) {
+    int fd = send_raw(h, TRY("race.txt"));
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    if (poll(&p, 1, 200) <= 0) {
+      close(fd); /* checked, or held back: a failure either way */
+      continue;
+    }
+    char *got = read_all(fd);
+    braked = got && strstr(got, " 429 ") && strstr(got, "Retry-After: ");
+    free(got);
+    struct timespec pause = {0, 50 * 1000000L};
+    nanosleep(&pause, NULL);
+  }
+  return braked;
+}
+
 /* the tarpit through the host: a wrong password's 401 held back, a guess
  * sent alongside it told to wait; none of it with --no-tarpit */
 static void tarpit(const char *bin, const char *app) {
@@ -350,9 +373,7 @@ static void tarpit(const char *bin, const char *app) {
                      "%s: a wrong password: its 401 held back (%ld ms)", bin,
                      took);
   free(got);
-  /* the second guess must come once the first has failed (its PBKDF2
-   * done, its 401 held back): one PBKDF2 is timed with the right
-   * password first, so a sanitizer's slower one is waited for too */
+  /* one PBKDF2, timed with the right password */
   t = ms_now();
   free(read_all(send_raw(&h, "GET /hello-file/f.txt HTTP/1.1\r\nHost: x\r\n"
                              "Authorization: Basic "
@@ -360,16 +381,10 @@ static void tarpit(const char *bin, const char *app) {
                              "Connection: close\r\n\r\n")));
   long check = ms_now() - t;
   int first = send_raw(&h, TRY("race.txt"));
-  struct timespec pause = {(2 * check + 100) / 1000,
-                           (2 * check + 100) % 1000 * 1000000L};
-  nanosleep(&pause, NULL);
-  got = read_all(send_raw(&h, TRY("race.txt")));
+  int braked = guess_until_braked(&h);
   char *was = read_all(first);
-  CSERVE_TEST_ASSERT(got && strstr(got, " 429 ") &&
-                         strstr(got, "Retry-After: ") && was &&
-                         strstr(was, " 401 "),
+  CSERVE_TEST_ASSERT(braked && was && strstr(was, " 401 "),
                      "%s: a guess alongside it: 429, Retry-After", bin);
-  free(got);
   free(was);
   CSERVE_TEST_ASSERT(replied(&h, "GET", "/hello-file/slow.txt", " 401 ", NULL),
                      "%s: no credentials at all: the plain challenge", bin);
@@ -443,6 +458,33 @@ static int plain_says(const HOST *h, const char *host, const char *target,
   }
   free(got);
   return ok;
+}
+
+/* a name whose certificate was half made when the host was stopped: it
+ * starts all the same, and serves the others */
+static void half_made(const char *bin) {
+  char dir[PATH_MAX], cmd[PATH_MAX * 2];
+  snprintf(dir, sizeof dir, "%s/half", g_dir);
+  snprintf(cmd, sizeof cmd,
+           "mkdir -p '%s/new.test' && cp -r tests/data/names/good/a.test "
+           "tests/data/names/good/b.test '%s/' && "
+           "cp tests/data/names/good/a.test/key.pem '%s/b.test/'",
+           dir, dir, dir);
+  const char *args[] = {"--listen",    "127.0.0.1:0", "--listen-tls",
+                        "127.0.0.1:0", "--certs",     dir,
+                        "--root",      g_root,        NULL};
+  HOST h;
+  int status;
+  if (system(cmd) != 0 || start(&h, bin, args, &status) != 0) {
+    CSERVE_TEST_ASSERT(0, "--certs with a name half made: started");
+    return;
+  }
+  CSERVE_TEST_ASSERT(plain_says(&h, "a.test", "/", " 308 ", NULL) &&
+                         plain_says(&h, "b.test", "/", " 404 ", NULL) &&
+                         plain_says(&h, "new.test", "/", " 404 ", NULL),
+                     "--certs with an empty name and a mismatched pair: "
+                     "started, the good name served, those two not");
+  CSERVE_TEST_ASSERT(stop(&h) == 0, "and stopped");
 }
 
 /* --certs: a plain listener says only a challenge's answer or a 308, and
@@ -521,11 +563,13 @@ static void certs(const char *bin) {
                          status == 2,
                      "--certs and --listen-tls only together, --tls gone: "
                      "usage, 2");
-  const char *broken[] = {"--listen",    "127.0.0.1:0", "--listen-tls",
-                          "127.0.0.1:0", "--certs",     "tests/data/names/rsa",
-                          "--root",      g_root,        NULL};
-  CSERVE_TEST_ASSERT(start(&h, bin, broken, &status) != 0 && status == 1,
-                     "--certs that don't load: it won't start");
+  const char *nowhere[] = {
+      "--listen",    "127.0.0.1:0", "--listen-tls",
+      "127.0.0.1:0", "--certs",     "tests/data/names/nowhere",
+      "--root",      g_root,        NULL};
+  CSERVE_TEST_ASSERT(start(&h, bin, nowhere, &status) != 0 && status == 1,
+                     "a --certs that isn't there: it won't start");
+  half_made(bin);
 
   /* the box before its first certificate: challenges answered, nothing
    * else, and a --certs with no names yet starts */

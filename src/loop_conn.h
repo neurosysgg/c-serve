@@ -1,9 +1,9 @@
 #ifndef CSERVE_LOOP_CONN_H
 #define CSERVE_LOOP_CONN_H
 
-/* The loop's insides, shared by loop.c and stream.c alone: a
- * connection, the loop, and what each file calls in the other. Nothing
- * outside those two includes it (loop.h is the loop's interface). */
+/* The loop's insides, shared by loop.c, accept.c and stream.c alone: a
+ * connection, the loop, and what each file calls in the others. Nothing
+ * outside those three includes it (loop.h is the loop's interface). */
 
 #include "heap.h"
 #include "loop.h"
@@ -25,6 +25,9 @@
  * this much, before it closes (lingering close: see linger()) */
 #define LINGER_MS 2000
 #define LINGER_MAX (256 * 1024)
+/* with no fd left to accept with, the listeners aren't watched until a
+ * connection closes, or for this long */
+#define REST_MS 100
 
 enum {
   S_RELAY, /* the relay's connection, its PROXY header not in yet */
@@ -115,6 +118,9 @@ struct CSERVE_LOOP {
   } ws[WATCH_MAX];
   int nws;
   int stopping;
+  int resting;     /* the listeners aren't watched (cserve_loop_rest()) */
+  long rest_until; /* and until when */
+  int starved;     /* said in the log; cleared once one is accepted */
 };
 
 /* in loop.c */
@@ -123,6 +129,11 @@ void cserve_loop_due(CSERVE_LOOP *l, CONN *c, long ms);
 void cserve_loop_close(CSERVE_LOOP *l, CONN *c);
 void cserve_loop_write(CSERVE_LOOP *l, CONN *c);
 long cserve_loop_recv(CONN *c, char *buf, size_t n);
+
+/* in accept.c */
+void cserve_loop_accept(CSERVE_LOOP *l, int i);
+void cserve_loop_relay(CSERVE_LOOP *l, CONN *c);
+void cserve_loop_rest(CSERVE_LOOP *l, int on);
 
 /* in stream.c */
 void cserve_loop_stream_read(CSERVE_LOOP *l, CONN *c);

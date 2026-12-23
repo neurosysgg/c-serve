@@ -237,6 +237,14 @@ int cserve_httpd_frame(CSERVE_HTTPD_FRAME *f, const char *buf, size_t n,
       out[f->len] = '\0';
       return 1;
     }
+    /* the parser reads lines as strings: past a NUL it would miss the
+     * rest of the head, a Content-Length with it, and the body would be
+     * taken for the next request */
+    if (memchr(start, '\0', k)) {
+      snprintf(err, err_cap, "a NUL in the head");
+      *status = 400;
+      return -1;
+    }
     if (f->len + k + 2 > cap) {
       snprintf(err, err_cap, "the head is too long");
       *status = 431;
@@ -384,6 +392,11 @@ static long read_head(CSERVE_CONN *c, char *buf, size_t cap, int *status,
     if (n == 0) {
       buf[len] = '\0';
       return (long)len;
+    }
+    if (memchr(line, '\0', (size_t)n)) { /* as cserve_httpd_frame() */
+      snprintf(err, err_cap, "a NUL in the head");
+      *status = 400;
+      return -1;
     }
     if (len + (size_t)n + 2 > cap) {
       snprintf(err, err_cap, "the head is too long");

@@ -20,7 +20,7 @@ repo's log and in ctui-wm's HISTORY.md.
   and that is no error, only corrupted memory (an ASan find, 2026-11-08). Objects depend on the
   mbedtls stamp, so a new mbedtls recompiles everything. This holds for c-serve's own builds:
   ctui-wm compiles the client and the threaded server (a named list of `src/` files, never the
-  loop's) against the system's mbedtls, headers and library alike, and needs neither DTLS-SRTP
+  loop's, nor `tls_names.c`, which `tls.c` therefore calls nothing of) against the system's mbedtls, headers and library alike, and needs neither DTLS-SRTP
   nor threading.
 - **Don't run two builds in one `build/<variant>` at once.** They race, and the loser links
   whatever half-written archive it finds.
@@ -63,6 +63,10 @@ ctui-remote's and `cserve-front`'s alone, and the box's binary never calls it.
 - **Every handler runs on the pool; nothing an app does runs on the loop** — except a pull,
   which the loop calls as the socket takes bytes. So a pull returns as soon as a file read does;
   one that waits (cgi.c's) is the threaded server's alone.
+- **Accepting never spins and never waits on the silent** (`src/accept.c`). Out of fds, the
+  listeners rest until one is freed; a listener left watched would stay readable and take the CPU.
+  At `max_conns` the longest silent connection goes for the new one, so a new state that waits for
+  a client's first request belongs in `make_room()`.
 - **A connection that closes after its last reply lingers**: write side shut, what still comes
   read and dropped. A plain `close()` with unread bytes makes the kernel reset the connection,
   and the reset throws away the reply's unsent tail.
@@ -70,12 +74,15 @@ ctui-remote's and `cserve-front`'s alone, and the box's binary never calls it.
   inside mbedtls, holding the process's TLS lock, and the loop's next handshake waits on that lock.
 - **A TLS connection holds the certificate set it began under** (tls.c's refcount, under the TLS
   lock), so a reload never frees a config a handshake or a session still points at. A reload runs
-  on the loop's thread (`cserve_loop_watch()`); a set that doesn't load leaves the old one.
+  on the loop's thread (`cserve_loop_watch()`). Each name stands alone: one that doesn't load keeps
+  the pair it had (refcounted too, since two sets then share it) and never holds up another's.
 - **The ACME account key never enters `cserve`.** `cserve-acme` is its own process and signals
   nothing; `cserve` only serves the answers it leaves in `--acme-dir`. `make acme` (Pebble) when
   either side changes.
 - **mbedtls 4 parses an EC certificate through PSA**: `psa_crypto_init()` before the first
   `mbedtls_x509_crt_parse*()`, or a good certificate reads as none.
+- **A request with no credentials never reaches a password check**: it is challenged at once, or
+  anyone could keep the slow lane full for nothing.
 - **A route that checks a password is `slow`.** The loop keeps slow requests to half the
   workers, and past that answers 503 at once. A password route left unmarked would let a flood
   of them make every page wait.

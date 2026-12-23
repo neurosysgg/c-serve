@@ -28,12 +28,18 @@
  * off by its deadline is refused with a 400, as the threaded server does;
  * anything else past a deadline is closed without a word.
  *
- * Limits: max_conns connections at once, per_addr from one network (an
- * IPv4 address, an IPv6 /64); past either a connection is closed as soon
- * as it's accepted. A request the pool has no room for gets a 503 with
- * Retry-After, and the connection closes. A reply with a delay_ms (a
- * failed login's: tarpit.h) waits that long on its connection's timer
- * before it goes; past parked_max of those at once, the connection is
+ * Limits: per_addr connections at once from one network (an IPv4
+ * address, an IPv6 /64), and from one IPv6 /48 a quarter of max_conns (or
+ * per_addr, when that's more), since who has a /48 has 65536 networks;
+ * past either a connection is closed as soon as it's accepted. Past
+ * max_conns the one that has waited longest without sending a request
+ * goes instead, or else the one longest idle after its last reply; only
+ * with every connection busy is the new one closed. With no fd left to
+ * accept with, the listeners rest until a connection closes (or 100 ms)
+ * and callers wait in the kernel's queue. A request the pool has no room for
+ * gets a 503 with Retry-After, and the connection closes. A reply with a
+ * delay_ms (a failed login's: tarpit.h) waits that long on its connection's
+ * timer before it goes; past parked_max of those at once, the connection is
  * closed instead -- never answered early.
  *
  * Behind a TCP relay (relay set) every connection has the relay's address,

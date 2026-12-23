@@ -395,8 +395,8 @@ static int issue(CLIENT *c, const char *name, char *err, size_t err_cap) {
     rc = -1;
   }
   /* beside their places, then renamed in: the key first, so a reload
-   * between the two sees a pair that doesn't match and keeps the old
-   * set (tls.h). The key is 0640: the server reading it runs as another
+   * between the two sees a pair that doesn't match and keeps the one the
+   * name had (tls.h). The key is 0640: the server reading it runs as another
    * user than this, so the directory's group says who reads it, and the
    * account key (0600) stays this process's alone */
   if (rc == 0 &&

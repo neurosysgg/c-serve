@@ -2,7 +2,8 @@
  * why each refused one is), the handshake by SNI on a real loop -- a
  * known name, another, an unknown one, none -- and a reload: a new
  * connection gets the new certificate while one begun before keeps
- * talking, and a set that doesn't load leaves the old in place. Then
+ * talking, a name that doesn't load keeps the pair it had and holds up no
+ * other, and a directory that can't be read leaves the set in place. Then
  * loop.h's watch, and acme.h's token. The fixtures are
  * tests/data/names/make.sh's. */
 #define _GNU_SOURCE
@@ -173,6 +174,20 @@ static void test_name_ok(void) {
                      "a name: 253 bytes taken, 254 refused");
 }
 
+/* the names said not to load: how many, how many of them kept, the last
+ * one's why */
+typedef struct {
+  int n, kept;
+  char why[512];
+} SAID;
+
+static void say_bad(void *ud, const char *why, int kept) {
+  SAID *s = ud;
+  s->n++;
+  s->kept += kept;
+  snprintf(s->why, sizeof s->why, "%s", why);
+}
+
 static void test_loading(void) {
   char err[300];
   static const struct {
@@ -182,26 +197,42 @@ static void test_loading(void) {
       {D "/wrong-name", "not a certificate for a.test"},
       {D "/rsa", "not a P-256 key"},
       {D "/not-a-name", "not a lowercase DNS name"},
+  };
+  for (size_t i = 0; i < sizeof BAD / sizeof *BAD; i++) {
+    SAID said = {0};
+    CSERVE_TLS_SERVER *s =
+        cserve_tls_names_new(BAD[i].dir, say_bad, &said, err, sizeof err);
+    CSERVE_TEST_ASSERT(s && cserve_tls_names_count(s) == 0 && said.n == 1 &&
+                           !said.kept && strstr(said.why, BAD[i].why),
+                       "names: %s left out (%s)", BAD[i].dir, said.why);
+    cserve_tls_server_free(s);
+  }
+  static const struct {
+    const char *dir, *why;
+  } NONE[] = {
       {D "/nowhere", "No such file"},
       {D "/good/a.test/cert.pem", "Not a directory"},
   };
-  for (size_t i = 0; i < sizeof BAD / sizeof *BAD; i++) {
+  for (size_t i = 0; i < sizeof NONE / sizeof *NONE; i++) {
     err[0] = '\0';
-    CSERVE_TLS_SERVER *s = cserve_tls_names_new(BAD[i].dir, err, sizeof err);
-    CSERVE_TEST_ASSERT(!s && strstr(err, BAD[i].why), "names: %s refused (%s)",
-                       BAD[i].dir, err);
+    CSERVE_TLS_SERVER *s =
+        cserve_tls_names_new(NONE[i].dir, NULL, NULL, err, sizeof err);
+    CSERVE_TEST_ASSERT(!s && strstr(err, NONE[i].why), "names: %s refused (%s)",
+                       NONE[i].dir, err);
     cserve_tls_server_free(s);
   }
   char empty[] = "/tmp/cserve-names-XXXXXX";
   if (mkdtemp(empty)) {
-    CSERVE_TLS_SERVER *s = cserve_tls_names_new(empty, err, sizeof err);
+    CSERVE_TLS_SERVER *s =
+        cserve_tls_names_new(empty, NULL, NULL, err, sizeof err);
     CSERVE_TEST_ASSERT(s && cserve_tls_names_count(s) == 0 &&
                            !cserve_tls_names_has(s, "a.test", 6),
                        "names: an empty directory is a set of none");
     cserve_tls_server_free(s);
     rmdir(empty);
   }
-  CSERVE_TLS_SERVER *s = cserve_tls_names_new(D "/good", err, sizeof err);
+  CSERVE_TLS_SERVER *s =
+      cserve_tls_names_new(D "/good", NULL, NULL, err, sizeof err);
   CSERVE_TEST_ASSERT(s, "names: the good set loads (%s)", s ? "" : err);
   if (s) {
     CSERVE_TEST_ASSERT(cserve_tls_names_has(s, "a.test", 6) &&
@@ -217,10 +248,11 @@ static void test_loading(void) {
   CSERVE_TLS_SERVER *one =
       cserve_tls_server_new("tests/data/pki/server.crt",
                             "tests/data/pki/server.key", NULL, err, sizeof err);
-  CSERVE_TEST_ASSERT(one && cserve_tls_names_reload(one, err, sizeof err) &&
-                         !cserve_tls_names_has(one, "localhost", 9),
-                     "names: a one-certificate server neither reloads nor has "
-                     "names");
+  CSERVE_TEST_ASSERT(
+      one && cserve_tls_names_reload(one, NULL, NULL, err, sizeof err) &&
+          !cserve_tls_names_has(one, "localhost", 9),
+      "names: a one-certificate server neither reloads nor has "
+      "names");
   cserve_tls_server_free(one);
   cserve_tls_server_free(s);
 }
@@ -240,7 +272,7 @@ static void test_handshakes(void) {
     CSERVE_TEST_ASSERT(0, "a scratch copy of the good set");
     return;
   }
-  CSERVE_TLS_SERVER *s = cserve_tls_names_new(dir, err, sizeof err);
+  CSERVE_TLS_SERVER *s = cserve_tls_names_new(dir, NULL, NULL, err, sizeof err);
   CSERVE_TLS_CLIENT *cl =
       cserve_tls_client_new(D "/ca.crt", NULL, NULL, err, sizeof err);
   RUN r;
@@ -269,9 +301,9 @@ static void test_handshakes(void) {
 
   /* a renewal: a.test's pair replaced, then the set read again */
   int rc = put(D "/renewed", "a.test", dir);
-  CSERVE_TEST_ASSERT(rc == 0 &&
-                         cserve_tls_names_reload(s, err, sizeof err) == 0,
-                     "reload: the renewed set loads (%s)", err);
+  CSERVE_TEST_ASSERT(
+      rc == 0 && cserve_tls_names_reload(s, NULL, NULL, err, sizeof err) == 0,
+      "reload: the renewed set loads (%s)", err);
   CSERVE_TEST_ASSERT(a && ask(a), "reload: a connection begun before it still "
                                   "answers");
   int fa2;
@@ -283,23 +315,67 @@ static void test_handshakes(void) {
   cserve_tls_close(a2);
   close(fa2);
 
-  /* a broken pair: refused, the set before stays */
+  /* a.test's pair broken and an empty directory beside it: a.test keeps
+   * what it had, the new name is left out */
   char cmd[400];
-  snprintf(cmd, sizeof cmd, "cp '%s/good/b.test/key.pem' '%s/a.test/key.pem'",
-           D, dir);
+  snprintf(cmd, sizeof cmd,
+           "cp '%s/good/b.test/key.pem' '%s/a.test/key.pem' && "
+           "mkdir '%s/new.test'",
+           D, dir, dir);
   rc = system(cmd);
-  err[0] = '\0';
-  CSERVE_TEST_ASSERT(rc == 0 && cserve_tls_names_reload(s, err, sizeof err) &&
-                         strstr(err, "not the key of"),
-                     "reload: a mismatched pair refused (%s)", err);
+  SAID said = {0};
+  CSERVE_TEST_ASSERT(
+      rc == 0 &&
+          cserve_tls_names_reload(s, say_bad, &said, err, sizeof err) == 0 &&
+          said.n == 2 && said.kept == 1 && cserve_tls_names_count(s) == 2 &&
+          !cserve_tls_names_has(s, "new.test", 8),
+      "reload: a mismatched pair keeps the one before, an empty name is "
+      "left out");
   a2 = hello(r.port, "a.test", cl, &fa2);
   char cn3[64], fpr3[65];
   shown(a2, cn3, fpr3);
   CSERVE_TEST_ASSERT(a2 && !strcmp(fpr3, fpr2) && ask(a2),
-                     "reload: after a refused one, the set before still "
-                     "serves new connections");
-  CSERVE_TEST_ASSERT(a && ask(a), "reload: and the first connection, begun two "
-                                  "sets ago, still answers");
+                     "reload: the pair kept still serves new connections");
+  cserve_tls_close(a2);
+  close(fa2);
+
+  /* one name still broken, another renewed: the other's is taken */
+  snprintf(cmd, sizeof cmd,
+           "cp '%s/good/a.test/key.pem' '%s/b.test/key.pem' && "
+           "cp '%s/good/a.test/'* '%s/a.test/' && rmdir '%s/new.test'",
+           D, dir, D, dir, dir);
+  rc = system(cmd);
+  said = (SAID){0};
+  int again = cserve_tls_names_reload(s, say_bad, &said, err, sizeof err);
+  a2 = hello(r.port, "a.test", cl, &fa2);
+  shown(a2, cn3, fpr3);
+  int fb2;
+  CSERVE_TLS *b2 = hello(r.port, "b.test", cl, &fb2);
+  CSERVE_TEST_ASSERT(rc == 0 && again == 0 && said.n == 1 && said.kept == 1 &&
+                         a2 && !strcmp(fpr3, fpr) && b2 && ask(b2),
+                     "reload: b.test broken holds up nothing: a.test's other "
+                     "certificate is served, and b.test's old one");
+  cserve_tls_close(b2);
+  close(fb2);
+
+  /* the directory gone: the set before stays; a name gone: it goes */
+  snprintf(cmd, sizeof cmd, "mv '%s' '%s.away'", dir, dir);
+  rc = system(cmd);
+  int gone = cserve_tls_names_reload(s, NULL, NULL, err, sizeof err);
+  int left = cserve_tls_names_count(s);
+  snprintf(cmd, sizeof cmd, "mv '%s.away' '%s' && rm -r '%s/b.test'", dir, dir,
+           dir);
+  rc = rc == 0 ? system(cmd) : rc;
+  CSERVE_TEST_ASSERT(
+      rc == 0 && gone == -1 && left == 2 &&
+          cserve_tls_names_reload(s, NULL, NULL, err, sizeof err) == 0 &&
+          cserve_tls_names_count(s) == 1 &&
+          !cserve_tls_names_has(s, "b.test", 6),
+      "reload: no directory: refused, the set stays; a name "
+      "taken away goes");
+  CSERVE_TEST_ASSERT(a && ask(a),
+                     "reload: and the first connection, begun some "
+                     "sets ago, still answers");
   cserve_tls_close(a2);
   close(fa2);
   cserve_tls_close(a);
