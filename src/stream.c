@@ -12,55 +12,63 @@
 /* a waiting stream readable: the client went (or sent what a stream
  * doesn't take, which ends it too); a TLS record that was only the
  * protocol's own is waited past */
-void cserve_loop_stream_read(CSERVE_LOOP *l, CONN *c) {
+void cserve_loop_stream_read(CSERVE_LOOP *loop, CONN *conn) {
   char buf[512];
-  long r = cserve_loop_recv(c, buf, sizeof buf);
-  if (r == CSERVE_TLS_WANT_READ) {
+  long got = cserve_loop_recv(conn, buf, sizeof buf);
+
+  if (got == CSERVE_TLS_WANT_READ) {
     return;
   }
-  cserve_loop_close(l, c);
+
+  cserve_loop_close(loop, conn);
 }
 
 /* a waiting stream pulled again: woken, or its heartbeat due */
-void cserve_loop_resume(CSERVE_LOOP *l, CONN *c) {
-  c->state = S_WRITE;
-  cserve_loop_due(l, c, l->cfg.timeout_ms);
-  cserve_loop_wait_for(l, c, EPOLLOUT);
-  cserve_loop_write(l, c);
+void cserve_loop_resume(CSERVE_LOOP *loop, CONN *conn) {
+  conn->state = S_WRITE;
+  cserve_loop_due(loop, conn, loop->cfg.timeout_ms);
+  cserve_loop_wait_for(loop, conn, EPOLLOUT);
+  cserve_loop_write(loop, conn);
 }
 
-void cserve_stream_wake(CSERVE_STREAM s) {
-  CSERVE_LOOP *l = s.loop;
-  if (l && s.slot >= 0 && s.slot < l->cfg.max_conns) {
-    cserve_wake_post(l->wake, TAG(K_CONN, s.gen, s.slot));
+void cserve_stream_wake(CSERVE_STREAM stream) {
+  CSERVE_LOOP *loop = stream.loop;
+  if (loop && stream.slot >= 0 && stream.slot < loop->cfg.max_conns) {
+    cserve_wake_post(loop->wake, TAG(K_CONN, stream.gen, stream.slot));
   }
 }
 
 /* the wakes posted since the last: each waiting stream they name pulled
  * again; a wake for a slot now someone else's, or one not waiting, lands
  * on nothing. Overflowed: every waiting stream is pulled. */
-void cserve_loop_on_wake(CSERVE_LOOP *l) {
+void cserve_loop_on_wake(CSERVE_LOOP *loop) {
   uint64_t tags[256];
-  int overflowed = 0, any_over = 0;
-  for (size_t n; (n = cserve_wake_take(l->wake, tags, 256, &overflowed)) > 0 ||
-                 overflowed;) {
+  int overflowed = 0;
+  int any_over = 0;
+
+  for (size_t ntags;
+       (ntags = cserve_wake_take(loop->wake, tags, 256, &overflowed)) > 0 ||
+       overflowed;) {
     any_over |= overflowed;
-    for (size_t i = 0; i < n; i++) {
-      int k = TAG_INDEX(tags[i]);
-      CONN *c = k < l->cfg.max_conns ? l->conns[k] : NULL;
-      if (c && c->fd >= 0 && c->state == S_STREAM &&
-          (c->gen & 0xffffff) == TAG_GEN(tags[i])) {
-        cserve_loop_resume(l, c);
+    for (size_t i = 0; i < ntags; i++) {
+      int slot = TAG_INDEX(tags[i]);
+      CONN *conn = slot < loop->cfg.max_conns ? loop->conns[slot] : NULL;
+
+      if (conn && conn->fd >= 0 && conn->state == S_STREAM &&
+          (conn->gen & 0xffffff) == TAG_GEN(tags[i])) {
+        cserve_loop_resume(loop, conn);
       }
     }
-    if (n < 256) {
+
+    if (ntags < 256) {
       break;
     }
   }
-  for (int i = 0; any_over && i < l->cfg.max_conns; i++) {
-    CONN *c = l->conns[i];
-    if (c && c->fd >= 0 && c->state == S_STREAM) {
-      cserve_loop_resume(l, c);
+
+  for (int i = 0; any_over && i < loop->cfg.max_conns; i++) {
+    CONN *conn = loop->conns[i];
+    if (conn && conn->fd >= 0 && conn->state == S_STREAM) {
+      cserve_loop_resume(loop, conn);
     }
   }
 }

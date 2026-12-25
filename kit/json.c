@@ -23,45 +23,62 @@ typedef struct {
   int failed;
 } PARSER;
 
-static void fail(PARSER *ps, const char *what) {
-  if (ps->failed) {
+static void fail(PARSER *parser, const char *what) {
+  if (parser->failed) {
     return;
   }
-  ps->failed = 1;
-  int line = 1, col = 1;
-  for (const char *c = ps->start; c < ps->p; c++) {
-    if (*c == '\n') {
+
+  parser->failed = 1;
+  int line = 1;
+  int col = 1;
+
+  for (const char *cur = parser->start; cur < parser->p; cur++) {
+    if (*cur == '\n') {
       line++;
       col = 1;
-    } else {
+    }
+
+    else {
       col++;
     }
   }
-  snprintf(ps->err, ps->err_cap, "line %d, col %d: %s", line, col, what);
+
+  snprintf(parser->err, parser->err_cap, "line %d, col %d: %s", line, col,
+           what);
 }
 
-static void skip_ws(PARSER *ps) {
-  while (*ps->p == ' ' || *ps->p == '\t' || *ps->p == '\n' || *ps->p == '\r') {
-    ps->p++;
+static void skip_ws(PARSER *parser) {
+  while (*parser->p == ' ' || *parser->p == '\t' || *parser->p == '\n' ||
+         *parser->p == '\r') {
+    parser->p++;
   }
 }
 
-static int hex4(const char *s, unsigned *out) {
+static int hex4(const char *text, unsigned *out) {
   *out = 0;
   for (int i = 0; i < 4; i++) {
-    char c = s[i];
-    unsigned d;
-    if (c >= '0' && c <= '9') {
-      d = (unsigned)(c - '0');
-    } else if (c >= 'a' && c <= 'f') {
-      d = (unsigned)(c - 'a' + 10);
-    } else if (c >= 'A' && c <= 'F') {
-      d = (unsigned)(c - 'A' + 10);
-    } else {
+    char ch = text[i];
+    unsigned value;
+
+    if (ch >= '0' && ch <= '9') {
+      value = (unsigned)(ch - '0');
+    }
+
+    else if (ch >= 'a' && ch <= 'f') {
+      value = (unsigned)(ch - 'a' + 10);
+    }
+
+    else if (ch >= 'A' && ch <= 'F') {
+      value = (unsigned)(ch - 'A' + 10);
+    }
+
+    else {
       return 0;
     }
-    *out = *out * 16 + d;
+
+    *out = *out * 16 + value;
   }
+
   return 1;
 }
 
@@ -70,373 +87,457 @@ static int utf8(unsigned cp, char *out) {
   if (cp >= 0xD800 && cp <= 0xDFFF) {
     cp = 0xFFFD;
   }
+
   if (cp < 0x80) {
     out[0] = (char)cp;
     return 1;
   }
+
   if (cp < 0x800) {
     out[0] = (char)(0xC0 | cp >> 6);
     out[1] = (char)(0x80 | (cp & 0x3F));
     return 2;
   }
+
   if (cp < 0x10000) {
     out[0] = (char)(0xE0 | cp >> 12);
     out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
     out[2] = (char)(0x80 | (cp & 0x3F));
+
     return 3;
   }
+
   out[0] = (char)(0xF0 | cp >> 18);
   out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
   out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
   out[3] = (char)(0x80 | (cp & 0x3F));
+
   return 4;
 }
 
 /* the decoded string is never longer than its escaped source (a lone
  * surrogate's six bytes become three), so one allocation of the source
  * span is always enough */
-static char *parse_string(PARSER *ps) {
-  ps->p++; /* opening quote */
-  const char *end = ps->p;
+static char *parse_string(PARSER *parser) {
+  parser->p++; /* opening quote */
+  const char *end = parser->p;
+
   while (*end && *end != '"') {
     end += (*end == '\\' && end[1]) ? 2 : 1;
   }
+
   if (*end != '"') {
-    fail(ps, "unterminated string");
+    fail(parser, "unterminated string");
     return NULL;
   }
-  char *out = malloc((size_t)(end - ps->p) + 1);
+
+  char *out = malloc((size_t)(end - parser->p) + 1);
   if (!out) {
-    fail(ps, "out of memory");
+    fail(parser, "out of memory");
     return NULL;
   }
-  size_t n = 0;
-  while (ps->p < end) {
-    char c = *ps->p++;
-    if ((unsigned char)c < 0x20) {
-      fail(ps, "raw control character in string");
+
+  size_t out_len = 0;
+  while (parser->p < end) {
+    char ch = *parser->p++;
+    if ((unsigned char)ch < 0x20) {
+      fail(parser, "raw control character in string");
       free(out);
       return NULL;
     }
-    if (c != '\\') {
-      out[n++] = c;
+
+    if (ch != '\\') {
+      out[out_len++] = ch;
       continue;
     }
-    char e = *ps->p++;
-    switch (e) {
+
+    char escape = *parser->p++;
+    switch (escape) {
     case '"':
     case '\\':
     case '/':
-      out[n++] = e;
+      out[out_len++] = escape;
       break;
     case 'b':
-      out[n++] = '\b';
+      out[out_len++] = '\b';
       break;
     case 'f':
-      out[n++] = '\f';
+      out[out_len++] = '\f';
       break;
     case 'n':
-      out[n++] = '\n';
+      out[out_len++] = '\n';
       break;
     case 'r':
-      out[n++] = '\r';
+      out[out_len++] = '\r';
       break;
     case 't':
-      out[n++] = '\t';
+      out[out_len++] = '\t';
       break;
     case 'u': {
       unsigned cp;
-      if (!hex4(ps->p, &cp)) {
-        fail(ps, "bad \\u escape");
+      if (!hex4(parser->p, &cp)) {
+        fail(parser, "bad \\u escape");
         free(out);
         return NULL;
       }
-      ps->p += 4;
+
+      parser->p += 4;
       unsigned lo;
-      if (cp >= 0xD800 && cp <= 0xDBFF && ps->p[0] == '\\' && ps->p[1] == 'u' &&
-          hex4(ps->p + 2, &lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+
+      if (cp >= 0xD800 && cp <= 0xDBFF && parser->p[0] == '\\' &&
+          parser->p[1] == 'u' && hex4(parser->p + 2, &lo) && lo >= 0xDC00 &&
+          lo <= 0xDFFF) {
         cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-        ps->p += 6;
+        parser->p += 6;
       }
+
       /* a C string would end at a NUL, silently dropping the rest */
-      n += (size_t)utf8(cp ? cp : 0xFFFD, out + n);
+      out_len += (size_t)utf8(cp ? cp : 0xFFFD, out + out_len);
       break;
     }
+
     default:
-      fail(ps, "unknown escape in string");
+      fail(parser, "unknown escape in string");
       free(out);
       return NULL;
     }
   }
-  out[n] = '\0';
-  if (!cserve_utf8_valid(out, n)) {
-    fail(ps, "a string that isn't UTF-8");
+
+  out[out_len] = '\0';
+  if (!cserve_utf8_valid(out, out_len)) {
+    fail(parser, "a string that isn't UTF-8");
     free(out);
     return NULL;
   }
-  ps->p = end + 1;
+
+  parser->p = end + 1;
   return out;
 }
 
-static int digit(char c) { return c >= '0' && c <= '9'; }
+static int digit(char ch) { return ch >= '0' && ch <= '9'; }
 
-static size_t digits(const char *s) {
-  size_t n = 0;
-  while (digit(s[n])) {
-    n++;
+static size_t digits(const char *text) {
+  size_t count = 0;
+  while (digit(text[count])) {
+    count++;
   }
-  return n;
+
+  return count;
 }
 
-static void parse_value(PARSER *ps, CSERVE_JSON *v, int depth);
+static void parse_value(PARSER *parser, CSERVE_JSON *value, int depth);
 
-static int push_item(PARSER *ps, CSERVE_JSON *v, int *cap) {
-  if (v->count == *cap) {
-    int ncap = *cap ? *cap * 2 : 4;
-    CSERVE_JSON *items = realloc(v->items, (size_t)ncap * sizeof *items);
+static int push_item(PARSER *parser, CSERVE_JSON *value, int *cap) {
+  if (value->count == *cap) {
+    int new_cap = *cap ? *cap * 2 : 4;
+    CSERVE_JSON *items = realloc(value->items, (size_t)new_cap * sizeof *items);
+
     if (items) {
-      v->items = items;
+      value->items = items;
     }
-    char **keys = v->type == CSERVE_JSON_OBJECT && items
-                      ? realloc(v->keys, (size_t)ncap * sizeof *keys)
-                      : v->keys;
-    if (!items || (v->type == CSERVE_JSON_OBJECT && !keys)) {
-      fail(ps, "out of memory");
+
+    char **keys = value->type == CSERVE_JSON_OBJECT && items
+                      ? realloc(value->keys, (size_t)new_cap * sizeof *keys)
+                      : value->keys;
+    if (!items || (value->type == CSERVE_JSON_OBJECT && !keys)) {
+      fail(parser, "out of memory");
       return -1;
     }
-    v->keys = keys;
-    *cap = ncap;
+
+    value->keys = keys;
+    *cap = new_cap;
   }
-  memset(&v->items[v->count], 0, sizeof v->items[0]);
-  if (v->keys) {
-    v->keys[v->count] = NULL;
+
+  memset(&value->items[value->count], 0, sizeof value->items[0]);
+  if (value->keys) {
+    value->keys[value->count] = NULL;
   }
-  v->count++;
+
+  value->count++;
   return 0;
 }
 
-static void parse_container(PARSER *ps, CSERVE_JSON *v, int depth) {
-  int is_obj = *ps->p == '{';
+static void parse_container(PARSER *parser, CSERVE_JSON *value, int depth) {
+  int is_obj = *parser->p == '{';
   char close = is_obj ? '}' : ']';
-  v->type = is_obj ? CSERVE_JSON_OBJECT : CSERVE_JSON_ARRAY;
-  ps->p++;
-  skip_ws(ps);
-  if (*ps->p == close) {
-    ps->p++;
+
+  value->type = is_obj ? CSERVE_JSON_OBJECT : CSERVE_JSON_ARRAY;
+  parser->p++;
+  skip_ws(parser);
+
+  if (*parser->p == close) {
+    parser->p++;
     return;
   }
+
   int cap = 0;
   for (;;) {
-    skip_ws(ps);
-    if (push_item(ps, v, &cap) != 0) {
+    skip_ws(parser);
+    if (push_item(parser, value, &cap) != 0) {
       return;
     }
+
     if (is_obj) {
-      if (*ps->p != '"') {
-        fail(ps, "expected a \"key\"");
+      if (*parser->p != '"') {
+        fail(parser, "expected a \"key\"");
         return;
       }
-      char *key = parse_string(ps);
-      v->keys[v->count - 1] = key;
-      if (ps->failed) {
+
+      char *key = parse_string(parser);
+      value->keys[value->count - 1] = key;
+
+      if (parser->failed) {
         return;
       }
-      for (int i = 0; i < v->count - 1; i++) {
-        if (strcmp(v->keys[i], key) == 0) {
-          fail(ps, "a key said twice");
+
+      for (int i = 0; i < value->count - 1; i++) {
+        if (strcmp(value->keys[i], key) == 0) {
+          fail(parser, "a key said twice");
           return;
         }
       }
-      skip_ws(ps);
-      if (*ps->p != ':') {
-        fail(ps, "expected ':' after key");
+
+      skip_ws(parser);
+      if (*parser->p != ':') {
+        fail(parser, "expected ':' after key");
         return;
       }
-      ps->p++;
+
+      parser->p++;
     }
-    parse_value(ps, &v->items[v->count - 1], depth + 1);
-    if (ps->failed) {
+
+    parse_value(parser, &value->items[value->count - 1], depth + 1);
+    if (parser->failed) {
       return;
     }
-    skip_ws(ps);
-    if (*ps->p == close) {
-      ps->p++;
+
+    skip_ws(parser);
+    if (*parser->p == close) {
+      parser->p++;
       return;
     }
-    if (*ps->p != ',') {
-      fail(ps, is_obj ? "expected ',' or '}'" : "expected ',' or ']'");
+
+    if (*parser->p != ',') {
+      fail(parser, is_obj ? "expected ',' or '}'" : "expected ',' or ']'");
       return;
     }
-    ps->p++;
+
+    parser->p++;
   }
 }
 
-static void parse_number(PARSER *ps, CSERVE_JSON *v) {
+static void parse_number(PARSER *parser, CSERVE_JSON *value) {
   /* JSON's grammar first: strtod alone takes hex, inf, nan, 01 and 1. */
-  const char *q = ps->p + (*ps->p == '-');
-  int ok = digit(*q);
-  q += *q == '0' ? 1 : digits(q);
-  ok = ok && !digit(*q);
-  if (ok && *q == '.') {
-    q++;
-    ok = digit(*q);
-    q += digits(q);
+  const char *cur = parser->p + (*parser->p == '-');
+  int ok = digit(*cur);
+
+  cur += *cur == '0' ? 1 : digits(cur);
+  ok = ok && !digit(*cur);
+
+  if (ok && *cur == '.') {
+    cur++;
+    ok = digit(*cur);
+    cur += digits(cur);
   }
-  if (ok && (*q == 'e' || *q == 'E')) {
-    q += q[1] == '+' || q[1] == '-' ? 2 : 1;
-    ok = digit(*q);
-    q += digits(q);
+
+  if (ok && (*cur == 'e' || *cur == 'E')) {
+    cur += cur[1] == '+' || cur[1] == '-' ? 2 : 1;
+    ok = digit(*cur);
+    cur += digits(cur);
   }
+
   /* in the C locale: under a comma-decimal LC_NUMERIC plain strtod would
    * stop at the "." */
   locale_t c_locale = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
   char *end = NULL;
-  v->type = CSERVE_JSON_NUMBER;
-  v->number = !ok        ? 0
-              : c_locale ? strtod_l(ps->p, &end, c_locale)
-                         : strtod(ps->p, &end);
+
+  value->type = CSERVE_JSON_NUMBER;
+  value->number = !ok        ? 0
+                  : c_locale ? strtod_l(parser->p, &end, c_locale)
+                             : strtod(parser->p, &end);
+
   if (c_locale) {
     freelocale(c_locale);
   }
-  if (!ok || end != q) {
-    fail(ps, "invalid number");
-  } else if (!isfinite(v->number)) {
-    fail(ps, "number out of range");
-  } else {
-    ps->p = q;
+
+  if (!ok || end != cur) {
+    fail(parser, "invalid number");
+  }
+
+  else if (!isfinite(value->number)) {
+    fail(parser, "number out of range");
+  }
+
+  else {
+    parser->p = cur;
   }
 }
 
-static void parse_value(PARSER *ps, CSERVE_JSON *v, int depth) {
+static void parse_value(PARSER *parser, CSERVE_JSON *value, int depth) {
   if (depth > MAX_DEPTH) {
-    fail(ps, "nesting too deep");
+    fail(parser, "nesting too deep");
     return;
   }
-  skip_ws(ps);
-  char c = *ps->p;
-  if (c == '{' || c == '[') {
-    parse_container(ps, v, depth);
-  } else if (c == '"') {
-    v->type = CSERVE_JSON_STRING;
-    v->string = parse_string(ps);
-  } else if (strncmp(ps->p, "true", 4) == 0) {
-    v->type = CSERVE_JSON_BOOL;
-    v->boolean = 1;
-    ps->p += 4;
-  } else if (strncmp(ps->p, "false", 5) == 0) {
-    v->type = CSERVE_JSON_BOOL;
-    ps->p += 5;
-  } else if (strncmp(ps->p, "null", 4) == 0) {
-    v->type = CSERVE_JSON_NULL;
-    ps->p += 4;
-  } else if (c == '-' || digit(c)) {
-    parse_number(ps, v);
-  } else {
-    fail(ps, c ? "unexpected character" : "unexpected end of input");
+
+  skip_ws(parser);
+  char ch = *parser->p;
+
+  if (ch == '{' || ch == '[') {
+    parse_container(parser, value, depth);
+  }
+
+  else if (ch == '"') {
+    value->type = CSERVE_JSON_STRING;
+    value->string = parse_string(parser);
+  }
+
+  else if (strncmp(parser->p, "true", 4) == 0) {
+    value->type = CSERVE_JSON_BOOL;
+    value->boolean = 1;
+    parser->p += 4;
+  }
+
+  else if (strncmp(parser->p, "false", 5) == 0) {
+    value->type = CSERVE_JSON_BOOL;
+    parser->p += 5;
+  }
+
+  else if (strncmp(parser->p, "null", 4) == 0) {
+    value->type = CSERVE_JSON_NULL;
+    parser->p += 4;
+  }
+
+  else if (ch == '-' || digit(ch)) {
+    parse_number(parser, value);
+  }
+
+  else {
+    fail(parser, ch ? "unexpected character" : "unexpected end of input");
   }
 }
 
 CSERVE_JSON *cserve_json_parse(const char *text, char *err, size_t err_cap) {
-  PARSER ps = {.p = text, .start = text, .err = err, .err_cap = err_cap};
+  PARSER parser = {.p = text, .start = text, .err = err, .err_cap = err_cap};
   CSERVE_JSON *root = calloc(1, sizeof *root);
+
   if (!root) {
     snprintf(err, err_cap, "out of memory");
     return NULL;
   }
-  parse_value(&ps, root, 0);
-  skip_ws(&ps);
-  if (!ps.failed && *ps.p) {
-    fail(&ps, "trailing content after the top-level value");
+
+  parse_value(&parser, root, 0);
+  skip_ws(&parser);
+
+  if (!parser.failed && *parser.p) {
+    fail(&parser, "trailing content after the top-level value");
   }
-  if (ps.failed) {
+
+  if (parser.failed) {
     cserve_json_free(root);
     return NULL;
   }
+
   return root;
 }
 
-static void free_inner(CSERVE_JSON *v) {
-  free(v->string);
-  for (int i = 0; i < v->count; i++) {
-    free_inner(&v->items[i]);
-    if (v->keys) {
-      free(v->keys[i]);
+static void free_inner(CSERVE_JSON *value) {
+  free(value->string);
+  for (int i = 0; i < value->count; i++) {
+    free_inner(&value->items[i]);
+    if (value->keys) {
+      free(value->keys[i]);
     }
   }
-  free(v->items);
-  free(v->keys);
+
+  free(value->items);
+  free(value->keys);
 }
 
-void cserve_json_free(CSERVE_JSON *v) {
-  if (v) {
-    free_inner(v);
-    free(v);
+void cserve_json_free(CSERVE_JSON *value) {
+  if (value) {
+    free_inner(value);
+    free(value);
   }
 }
 
-const CSERVE_JSON *cserve_json_get(const CSERVE_JSON *v, const char *key) {
-  if (!v || v->type != CSERVE_JSON_OBJECT) {
+const CSERVE_JSON *cserve_json_get(const CSERVE_JSON *value, const char *key) {
+  if (!value || value->type != CSERVE_JSON_OBJECT) {
     return NULL;
   }
-  for (int i = 0; i < v->count; i++) {
-    if (v->keys[i] && strcmp(v->keys[i], key) == 0) {
-      return &v->items[i];
+
+  for (int i = 0; i < value->count; i++) {
+    if (value->keys[i] && strcmp(value->keys[i], key) == 0) {
+      return &value->items[i];
     }
   }
+
   return NULL;
 }
 
-const char *cserve_json_str(const CSERVE_JSON *v) {
-  return v && v->type == CSERVE_JSON_STRING ? v->string : NULL;
+const char *cserve_json_str(const CSERVE_JSON *value) {
+  return value && value->type == CSERVE_JSON_STRING ? value->string : NULL;
 }
 
-int cserve_json_whole(const CSERVE_JSON *v, long long lo, long long hi,
+int cserve_json_whole(const CSERVE_JSON *value, long long lo, long long hi,
                       long long *out) {
-  if (!v || v->type != CSERVE_JSON_NUMBER || v->number != floor(v->number) ||
-      v->number < (double)lo || v->number > (double)hi) {
+  if (!value || value->type != CSERVE_JSON_NUMBER ||
+      value->number != floor(value->number) || value->number < (double)lo ||
+      value->number > (double)hi) {
     return -1;
   }
-  *out = (long long)v->number;
+
+  *out = (long long)value->number;
   return 0;
 }
 
 /* --- writing --- */
 
-long cserve_json_quote(const char *s, char *out, size_t cap) {
-  size_t o = 0;
+long cserve_json_quote(const char *text, char *out, size_t cap) {
+  size_t out_len = 0;
   if (cap < 3) {
     return -1;
   }
-  out[o++] = '"';
-  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+
+  out[out_len++] = '"';
+  for (const unsigned char *cur = (const unsigned char *)text; *cur; cur++) {
     char esc[8];
-    size_t k;
-    if (*p == '"' || *p == '\\') {
+    size_t esc_len;
+
+    if (*cur == '"' || *cur == '\\') {
       esc[0] = '\\';
-      esc[1] = (char)*p;
-      k = 2;
-    } else if (*p < 0x20 || *p == 0x7f) {
-      k = (size_t)snprintf(esc, sizeof esc, "\\u%04x", *p);
-    } else {
-      esc[0] = (char)*p;
-      k = 1;
+      esc[1] = (char)*cur;
+      esc_len = 2;
     }
-    if (o + k + 2 > cap) {
+
+    else if (*cur < 0x20 || *cur == 0x7f) {
+      esc_len = (size_t)snprintf(esc, sizeof esc, "\\u%04x", *cur);
+    }
+
+    else {
+      esc[0] = (char)*cur;
+      esc_len = 1;
+    }
+
+    if (out_len + esc_len + 2 > cap) {
       return -1;
     }
-    memcpy(out + o, esc, k);
-    o += k;
+
+    memcpy(out + out_len, esc, esc_len);
+    out_len += esc_len;
   }
-  out[o++] = '"';
-  out[o] = '\0';
-  return (long)o;
+
+  out[out_len++] = '"';
+  out[out_len] = '\0';
+  return (long)out_len;
 }
 
-const char *cserve_json_string(CSERVE_ARENA *a, const char *s) {
-  size_t cap = strlen(s) * 6 + 3; /* every byte \u00XX at worst */
-  char *out = cserve_arena_alloc(a, cap);
-  if (!out || cserve_json_quote(s, out, cap) < 0) {
+const char *cserve_json_string(CSERVE_ARENA *arena, const char *text) {
+  size_t cap = strlen(text) * 6 + 3; /* every byte \u00XX at worst */
+  char *out = cserve_arena_alloc(arena, cap);
+
+  if (!out || cserve_json_quote(text, out, cap) < 0) {
     return "\"\"";
   }
+
   return out;
 }

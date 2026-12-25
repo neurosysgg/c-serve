@@ -70,7 +70,7 @@ void cserve_tls_why(int ret, const char *what, char *err, size_t err_cap);
 /* a server's config: TLS 1.3, nothing older */
 void cserve_tls_only_13(mbedtls_ssl_config *conf);
 /* a ref given back (set may be NULL); both under the lock */
-void cserve_tls_named_release(CSERVE_TLS_NAMED *e);
+void cserve_tls_named_release(CSERVE_TLS_NAMED *named);
 void cserve_tls_set_release(CSERVE_TLS_SET *set);
 
 #endif

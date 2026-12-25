@@ -22,61 +22,76 @@
 static int g_made, g_fresh, g_failed;
 
 static int compressible(const char *path) {
-  const char *t = cserve_static_mime(path);
-  return !strncmp(t, "text/", 5) || strstr(t, "javascript") ||
-         strstr(t, "json") || strstr(t, "svg") || strstr(t, "xml");
+  const char *type = cserve_static_mime(path);
+  return !strncmp(type, "text/", 5) || strstr(type, "javascript") ||
+         strstr(type, "json") || strstr(type, "svg") || strstr(type, "xml");
 }
 
-/* path's bytes, all of them (malloc'd; *n its length), or NULL */
-static unsigned char *slurp(const char *path, size_t *n) {
+/* path's bytes, all of them (malloc'd; *len its length), or NULL */
+static unsigned char *slurp(const char *path, size_t *len) {
   int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
   struct stat st;
+
   if (fd < 0 || fstat(fd, &st) != 0) {
     if (fd >= 0) {
       close(fd);
     }
+
     return NULL;
   }
+
   unsigned char *buf = malloc((size_t)st.st_size + 1);
   size_t got = 0;
+
   while (buf && got < (size_t)st.st_size) {
-    ssize_t r = read(fd, buf + got, (size_t)st.st_size - got);
-    if (r < 0 && errno == EINTR) {
+    ssize_t count = read(fd, buf + got, (size_t)st.st_size - got);
+    if (count < 0 && errno == EINTR) {
       continue;
     }
-    if (r <= 0) {
+
+    if (count <= 0) {
       break;
     }
-    got += (size_t)r;
+
+    got += (size_t)count;
   }
+
   close(fd);
   if (buf && got != (size_t)st.st_size) {
     free(buf);
     return NULL;
   }
-  *n = got;
+
+  *len = got;
   return buf;
 }
 
-/* in as gzip into a buffer (malloc'd; *out_n its length), or NULL */
-static unsigned char *gzip(const unsigned char *in, size_t n, size_t *out_n) {
-  z_stream z = {0};
-  if (deflateInit2(&z, 9, Z_DEFLATED, 15 + 16, 9, Z_DEFAULT_STRATEGY) != Z_OK) {
+/* in as gzip into a buffer (malloc'd; *out_len its length), or NULL */
+static unsigned char *gzip(const unsigned char *in, size_t len,
+                           size_t *out_len) {
+  z_stream stream = {0};
+  if (deflateInit2(&stream, 9, Z_DEFLATED, 15 + 16, 9, Z_DEFAULT_STRATEGY) !=
+      Z_OK) {
     return NULL;
   }
-  size_t cap = deflateBound(&z, (uLong)n);
+
+  size_t cap = deflateBound(&stream, (uLong)len);
   unsigned char *out = malloc(cap);
-  z.next_in = (unsigned char *)in;
-  z.avail_in = (uInt)n;
-  z.next_out = out;
-  z.avail_out = (uInt)cap;
-  int ok = out && deflate(&z, Z_FINISH) == Z_STREAM_END;
-  *out_n = z.total_out;
-  deflateEnd(&z);
+
+  stream.next_in = (unsigned char *)in;
+  stream.avail_in = (uInt)len;
+  stream.next_out = out;
+  stream.avail_out = (uInt)cap;
+  int ok = out && deflate(&stream, Z_FINISH) == Z_STREAM_END;
+
+  *out_len = stream.total_out;
+  deflateEnd(&stream);
+
   if (!ok) {
     free(out);
     return NULL;
   }
+
   return out;
 }
 
@@ -84,48 +99,63 @@ static int visit(const char *path, const struct stat *st, int type,
                  struct FTW *ftw) {
   (void)ftw;
   size_t len = strlen(path);
+
   if (type != FTW_F || !S_ISREG(st->st_mode) || st->st_size < 256 ||
       (len > 3 && !strcmp(path + len - 3, ".gz")) || !compressible(path)) {
     return 0;
   }
-  char gz[4096], tmp[4200];
-  struct stat gst;
-  if (snprintf(gz, sizeof gz, "%s.gz", path) >= (int)sizeof gz) {
+
+  char copy[4096];
+  char tmp[4200];
+  struct stat copy_st;
+
+  if (snprintf(copy, sizeof copy, "%s.gz", path) >= (int)sizeof copy) {
     g_failed++;
     return 0;
   }
-  if (lstat(gz, &gst) == 0 && S_ISREG(gst.st_mode) &&
-      (gst.st_mtim.tv_sec > st->st_mtim.tv_sec ||
-       (gst.st_mtim.tv_sec == st->st_mtim.tv_sec &&
-        gst.st_mtim.tv_nsec >= st->st_mtim.tv_nsec))) {
+
+  if (lstat(copy, &copy_st) == 0 && S_ISREG(copy_st.st_mode) &&
+      (copy_st.st_mtim.tv_sec > st->st_mtim.tv_sec ||
+       (copy_st.st_mtim.tv_sec == st->st_mtim.tv_sec &&
+        copy_st.st_mtim.tv_nsec >= st->st_mtim.tv_nsec))) {
     g_fresh++;
     return 0;
   }
-  size_t n = 0, zn = 0;
-  unsigned char *in = slurp(path, &n), *z = in ? gzip(in, n, &zn) : NULL;
+
+  size_t in_len = 0;
+  size_t zipped_len = 0;
+  unsigned char *in = slurp(path, &in_len);
+  unsigned char *zipped = in ? gzip(in, in_len, &zipped_len) : NULL;
+
   free(in);
-  if (!z) {
+  if (!zipped) {
     fprintf(stderr, "cserve-precompress: %s: unreadable\n", path);
     g_failed++;
     return 0;
   }
-  if (zn >= n) {
-    free(z);
+
+  if (zipped_len >= in_len) {
+    free(zipped);
     return 0; /* no smaller: no copy */
   }
-  snprintf(tmp, sizeof tmp, "%s.%d.tmp", gz, (int)getpid());
+
+  snprintf(tmp, sizeof tmp, "%s.%d.tmp", copy, (int)getpid());
   int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-  int ok = fd >= 0 && write(fd, z, zn) == (ssize_t)zn;
+  int ok = fd >= 0 && write(fd, zipped, zipped_len) == (ssize_t)zipped_len;
+
   if (fd >= 0) {
     ok = close(fd) == 0 && ok;
   }
-  free(z);
-  if (!ok || rename(tmp, gz) != 0) {
-    fprintf(stderr, "cserve-precompress: %s: %s\n", gz, strerror(errno));
+
+  free(zipped);
+  if (!ok || rename(tmp, copy) != 0) {
+    fprintf(stderr, "cserve-precompress: %s: %s\n", copy, strerror(errno));
     unlink(tmp);
     g_failed++;
+
     return 0;
   }
+
   g_made++;
   return 0;
 }
@@ -135,10 +165,12 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: cserve-precompress ROOT\n");
     return 2;
   }
+
   if (nftw(argv[1], visit, 32, FTW_PHYS) != 0) {
     fprintf(stderr, "cserve-precompress: %s: %s\n", argv[1], strerror(errno));
     return 1;
   }
+
   printf("%d written, %d fresh already, %d failed\n", g_made, g_fresh,
          g_failed);
   return g_failed ? 1 : 0;

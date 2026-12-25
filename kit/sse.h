@@ -15,21 +15,22 @@
 #define CSERVE_SSE_HEARTBEAT ":\n\n"
 
 /* an event into out: "id: N" (id >= 0; < 0 none), "event: NAME" (NULL
- * none; [A-Za-z0-9_-], 1-32 bytes), data's n bytes as "data:" lines,
+ * none; [A-Za-z0-9_-], 1-32 bytes), data's data_len bytes as "data:" lines,
  * then the blank line. Its length, or -1 (a bad name, a NUL in data, or
  * no room in cap) */
 long cserve_sse_event(char *out, size_t cap, long long id, const char *event,
-                      const char *data, size_t n);
+                      const char *data, size_t data_len);
 
 /* the Last-Event-ID a reconnecting client sent, as a whole number into
  * *id: 1, or 0 when there's none or it isn't one (0 to 2^53) */
-int cserve_sse_last_id(const CSERVE_HTTPD_REQ *r, long long *id);
+int cserve_sse_last_id(const CSERVE_HTTPD_REQ *req, long long *id);
 
-/* rep as an event stream: 200, text/event-stream, not cached, pull and
- * done and opened on ud (httpd.h's stream) */
-void cserve_sse_reply(CSERVE_HTTPD_REPLY *rep,
-                      long (*pull)(void *ud, char *buf, size_t cap),
-                      void (*done)(void *ud),
-                      void (*opened)(void *ud, CSERVE_STREAM s), void *ud);
+/* reply as an event stream: 200, text/event-stream, not cached, pull and
+ * done and opened on ctx (httpd.h's stream) */
+void cserve_sse_reply(CSERVE_HTTPD_REPLY *reply,
+                      long (*pull)(void *ctx, char *buf, size_t cap),
+                      void (*done)(void *ctx),
+                      void (*opened)(void *ctx, CSERVE_STREAM stream),
+                      void *ctx);
 
 #endif

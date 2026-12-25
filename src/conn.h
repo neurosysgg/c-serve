@@ -26,63 +26,63 @@ int cserve_net_wait(int fd, short events, long deadline, char *err,
                     size_t err_cap);
 
 /* connected (and the TLS handshake done, the host's certificate checked)
- * to u's host, or NULL with why in err */
-CSERVE_CONN *cserve_conn_open(const CSERVE_URL *u, long deadline, char *err,
+ * to url's host, or NULL with why in err */
+CSERVE_CONN *cserve_conn_open(const CSERVE_URL *url, long deadline, char *err,
                               size_t err_cap);
 /* the same, each address checked by check (with ctx) before connecting to
  * it, a skipped one not tried; every one skipped: NULL with "refused:" and
  * the first one's why in err. check NULL: open() */
-CSERVE_CONN *cserve_conn_open_checked(const CSERVE_URL *u, long deadline,
+CSERVE_CONN *cserve_conn_open_checked(const CSERVE_URL *url, long deadline,
                                       CSERVE_ADDR_CHECK check, void *ctx,
                                       char *err, size_t err_cap);
 /* all of buf sent: 0, or -1 with why in err */
-int cserve_conn_write(CSERVE_CONN *c, const char *buf, size_t n, char *err,
+int cserve_conn_write(CSERVE_CONN *conn, const char *buf, size_t len, char *err,
                       size_t err_cap);
-/* up to n bytes: how many, 0 once the server has closed, -1 with why in
+/* up to cap bytes: how many, 0 once the server has closed, -1 with why in
  * err */
-ssize_t cserve_conn_read(CSERVE_CONN *c, char *buf, size_t n, char *err,
+ssize_t cserve_conn_read(CSERVE_CONN *conn, char *buf, size_t cap, char *err,
                          size_t err_cap);
-void cserve_conn_close(CSERVE_CONN *c);
+void cserve_conn_close(CSERVE_CONN *conn);
 
 /* the deadline every call from now on gives up at */
-void cserve_conn_deadline(CSERVE_CONN *c, long deadline);
+void cserve_conn_deadline(CSERVE_CONN *conn, long deadline);
 /* TCP keepalive probes after idle_s quiet seconds (a connection idling
  * for minutes, like IMAP IDLE, notices a dead peer) */
-void cserve_conn_keepalive(CSERVE_CONN *c, int idle_s);
+void cserve_conn_keepalive(CSERVE_CONN *conn, int idle_s);
 /* TLS started on a plain connection (after the protocol's STARTTLS), the
  * certificate checked against host: 0, or -1 with why in err */
-int cserve_conn_starttls(CSERVE_CONN *c, const char *host, char *err,
+int cserve_conn_starttls(CSERVE_CONN *conn, const char *host, char *err,
                          size_t err_cap);
 /* its socket, for a caller polling it with fds of its own; a read may
  * have data without the socket being readable: see pending() */
-int cserve_conn_fd(const CSERVE_CONN *c);
+int cserve_conn_fd(const CSERVE_CONN *conn);
 /* an idle connection kept for a later request still looks open: nothing
  * buffered, no hangup or error, nothing unasked come in plainly */
-int cserve_conn_idle_ok(const CSERVE_CONN *c);
+int cserve_conn_idle_ok(const CSERVE_CONN *conn);
 /* whether a read returns at once (bytes buffered here or in TLS) */
-int cserve_conn_pending(const CSERVE_CONN *c);
+int cserve_conn_pending(const CSERVE_CONN *conn);
 
 /* The server side: a connection a listener accepted (listen.h), with
  * deadline, or NULL (out of memory; fd closed then). A server speaking TLS
  * from the first byte, or after its protocol's STARTTLS, accepts it with
  * accept_tls(): 0, or -1 with why in err. */
 CSERVE_CONN *cserve_conn_adopt(int fd, long deadline);
-int cserve_conn_accept_tls(CSERVE_CONN *c, CSERVE_TLS_SERVER *srv, char *err,
-                           size_t err_cap);
+int cserve_conn_accept_tls(CSERVE_CONN *conn, CSERVE_TLS_SERVER *server,
+                           char *err, size_t err_cap);
 /* whether TLS is on */
-int cserve_conn_tls(const CSERVE_CONN *c);
+int cserve_conn_tls(const CSERVE_CONN *conn);
 /* the other side's certificate (tls.h's cserve_tls_peer()): 0, or -1
  * plainly or without one */
-int cserve_conn_peer_cert(const CSERVE_CONN *c, char *cn, size_t cn_cap,
-                          char fpr[65]);
+int cserve_conn_peer_cert(const CSERVE_CONN *conn, char *name, size_t name_cap,
+                          char fingerprint[65]);
 
 /* the next line (up to LF; its CRLF or LF not in it), at most max bytes:
  * its length with *line pointing at it (valid until the next read,
  * NUL-terminated); -1 with why in err (the peer closed, too long) */
-ssize_t cserve_conn_line(CSERVE_CONN *c, const char **line, size_t max,
+ssize_t cserve_conn_line(CSERVE_CONN *conn, const char **line, size_t max,
                          char *err, size_t err_cap);
-/* exactly n bytes into buf: 0, or -1 with why in err */
-int cserve_conn_bytes(CSERVE_CONN *c, char *buf, size_t n, char *err,
+/* exactly len bytes into buf: 0, or -1 with why in err */
+int cserve_conn_bytes(CSERVE_CONN *conn, char *buf, size_t len, char *err,
                       size_t err_cap);
 
 #endif

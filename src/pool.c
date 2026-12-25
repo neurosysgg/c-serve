@@ -16,17 +16,19 @@ typedef struct {
   int cap, head, n;
 } RING;
 
-static void ring_put(RING *r, void *job) {
-  r->v[(r->head + r->n++) % r->cap] = job;
+static void ring_put(RING *ring, void *job) {
+  ring->v[(ring->head + ring->n++) % ring->cap] = job;
 }
 
-static void *ring_get(RING *r) {
-  if (r->n == 0) {
+static void *ring_get(RING *ring) {
+  if (ring->n == 0) {
     return NULL;
   }
-  void *job = r->v[r->head];
-  r->head = (r->head + 1) % r->cap;
-  r->n--;
+
+  void *job = ring->v[ring->head];
+  ring->head = (ring->head + 1) % ring->cap;
+  ring->n--;
+
   return job;
 }
 
@@ -43,122 +45,146 @@ struct CSERVE_POOL {
 };
 
 static void *worker(void *arg) {
-  CSERVE_POOL *p = arg;
-  pthread_mutex_lock(&p->lock);
+  CSERVE_POOL *pool = arg;
+  pthread_mutex_lock(&pool->lock);
+
   for (;;) {
-    void *job = ring_get(&p->queued);
+    void *job = ring_get(&pool->queued);
     if (!job) {
-      if (p->stopping) {
+      if (pool->stopping) {
         break;
       }
-      pthread_cond_wait(&p->work, &p->lock);
+
+      pthread_cond_wait(&pool->work, &pool->lock);
       continue;
     }
-    pthread_mutex_unlock(&p->lock);
-    p->run(job, p->ud);
-    pthread_mutex_lock(&p->lock);
-    ring_put(&p->finished, job);
+
+    pthread_mutex_unlock(&pool->lock);
+    pool->run(job, pool->ud);
+    pthread_mutex_lock(&pool->lock);
+    ring_put(&pool->finished, job);
     uint64_t one = 1;
-    (void)!write(p->fd, &one, sizeof one);
+
+    (void)!write(pool->fd, &one, sizeof one);
   }
-  pthread_mutex_unlock(&p->lock);
+
+  pthread_mutex_unlock(&pool->lock);
   return NULL;
 }
 
 CSERVE_POOL *cserve_pool_new(int workers, int limit, CSERVE_POOL_FN run,
-                             void *ud, char *err, size_t err_cap) {
+                             void *ctx, char *err, size_t err_cap) {
   workers = workers > 0 ? workers : 1;
   limit = limit < workers ? workers : limit;
-  CSERVE_POOL *p = calloc(1, sizeof *p);
-  if (!p) {
+  CSERVE_POOL *pool = calloc(1, sizeof *pool);
+
+  if (!pool) {
     snprintf(err, err_cap, "out of memory");
     return NULL;
   }
-  p->run = run;
-  p->ud = ud;
-  p->limit = limit;
-  p->queued = (RING){.v = calloc((size_t)limit, sizeof(void *)), .cap = limit};
-  p->finished =
+
+  pool->run = run;
+  pool->ud = ctx;
+  pool->limit = limit;
+  pool->queued =
       (RING){.v = calloc((size_t)limit, sizeof(void *)), .cap = limit};
-  p->threads = calloc((size_t)workers, sizeof *p->threads);
-  p->fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-  if (!p->queued.v || !p->finished.v || !p->threads || p->fd < 0) {
-    snprintf(err, err_cap, "%s", p->fd < 0 ? strerror(errno) : "out of memory");
-    if (p->fd >= 0) {
-      close(p->fd);
+  pool->finished =
+      (RING){.v = calloc((size_t)limit, sizeof(void *)), .cap = limit};
+  pool->threads = calloc((size_t)workers, sizeof *pool->threads);
+  pool->fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+
+  if (!pool->queued.v || !pool->finished.v || !pool->threads || pool->fd < 0) {
+    snprintf(err, err_cap, "%s",
+             pool->fd < 0 ? strerror(errno) : "out of memory");
+    if (pool->fd >= 0) {
+      close(pool->fd);
     }
-    free(p->queued.v);
-    free(p->finished.v);
-    free(p->threads);
-    free(p);
+
+    free(pool->queued.v);
+    free(pool->finished.v);
+    free(pool->threads);
+    free(pool);
+
     return NULL;
   }
-  pthread_mutex_init(&p->lock, NULL);
-  pthread_cond_init(&p->work, NULL);
+
+  pthread_mutex_init(&pool->lock, NULL);
+  pthread_cond_init(&pool->work, NULL);
+
   for (int i = 0; i < workers; i++) {
-    int e = pthread_create(&p->threads[i], NULL, worker, p);
-    if (e != 0) {
-      snprintf(err, err_cap, "starting a worker: %s", strerror(e));
-      cserve_pool_free(p);
+    int rc = pthread_create(&pool->threads[i], NULL, worker, pool);
+    if (rc != 0) {
+      snprintf(err, err_cap, "starting a worker: %s", strerror(rc));
+      cserve_pool_free(pool);
       return NULL;
     }
-    p->nthreads++;
+
+    pool->nthreads++;
   }
-  return p;
+
+  return pool;
 }
 
-int cserve_pool_submit(CSERVE_POOL *p, void *job) {
-  pthread_mutex_lock(&p->lock);
-  int ok = p->out < p->limit && !p->stopping;
+int cserve_pool_submit(CSERVE_POOL *pool, void *job) {
+  pthread_mutex_lock(&pool->lock);
+  int ok = pool->out < pool->limit && !pool->stopping;
+
   if (ok) {
-    p->out++;
-    ring_put(&p->queued, job);
-    pthread_cond_signal(&p->work);
+    pool->out++;
+    ring_put(&pool->queued, job);
+    pthread_cond_signal(&pool->work);
   }
-  pthread_mutex_unlock(&p->lock);
+
+  pthread_mutex_unlock(&pool->lock);
   return ok ? 0 : -1;
 }
 
-int cserve_pool_fd(const CSERVE_POOL *p) { return p->fd; }
+int cserve_pool_fd(const CSERVE_POOL *pool) { return pool->fd; }
 
-void *cserve_pool_take(CSERVE_POOL *p) {
-  pthread_mutex_lock(&p->lock);
-  void *job = ring_get(&p->finished);
+void *cserve_pool_take(CSERVE_POOL *pool) {
+  pthread_mutex_lock(&pool->lock);
+  void *job = ring_get(&pool->finished);
+
   if (job) {
-    p->out--;
-    if (p->finished.n == 0) {
+    pool->out--;
+    if (pool->finished.n == 0) {
       /* nothing left: the fd quiet again until the next one */
-      uint64_t n;
-      (void)!read(p->fd, &n, sizeof n);
+      uint64_t count;
+      (void)!read(pool->fd, &count, sizeof count);
     }
   }
-  pthread_mutex_unlock(&p->lock);
+
+  pthread_mutex_unlock(&pool->lock);
   return job;
 }
 
-int cserve_pool_out(CSERVE_POOL *p) {
-  pthread_mutex_lock(&p->lock);
-  int out = p->out;
-  pthread_mutex_unlock(&p->lock);
+int cserve_pool_out(CSERVE_POOL *pool) {
+  pthread_mutex_lock(&pool->lock);
+  int out = pool->out;
+
+  pthread_mutex_unlock(&pool->lock);
   return out;
 }
 
-void cserve_pool_free(CSERVE_POOL *p) {
-  if (!p) {
+void cserve_pool_free(CSERVE_POOL *pool) {
+  if (!pool) {
     return;
   }
-  pthread_mutex_lock(&p->lock);
-  p->stopping = 1;
-  pthread_cond_broadcast(&p->work);
-  pthread_mutex_unlock(&p->lock);
-  for (int i = 0; i < p->nthreads; i++) {
-    pthread_join(p->threads[i], NULL);
+
+  pthread_mutex_lock(&pool->lock);
+  pool->stopping = 1;
+  pthread_cond_broadcast(&pool->work);
+  pthread_mutex_unlock(&pool->lock);
+
+  for (int i = 0; i < pool->nthreads; i++) {
+    pthread_join(pool->threads[i], NULL);
   }
-  pthread_cond_destroy(&p->work);
-  pthread_mutex_destroy(&p->lock);
-  close(p->fd);
-  free(p->queued.v);
-  free(p->finished.v);
-  free(p->threads);
-  free(p);
+
+  pthread_cond_destroy(&pool->work);
+  pthread_mutex_destroy(&pool->lock);
+  close(pool->fd);
+  free(pool->queued.v);
+  free(pool->finished.v);
+  free(pool->threads);
+  free(pool);
 }

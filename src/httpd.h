@@ -44,23 +44,24 @@ typedef struct {
 
 /* the head (buf: its lines up to and without the blank line, NUL-
  * terminated; the request keeps pointers into it, and it's cut up in
- * place) into r: 0, or an HTTP status to refuse it with (400, 411, 414,
+ * place) into req: 0, or an HTTP status to refuse it with (400, 411, 414,
  * 431, 501, 505) and why in err */
-int cserve_httpd_parse(char *buf, CSERVE_HTTPD_REQ *r, char *err,
+int cserve_httpd_parse(char *buf, CSERVE_HTTPD_REQ *req, char *err,
                        size_t err_cap);
-/* The head found in bytes as they come (pure), for a server that reads
- * what's there rather than a line at a time (loop.h): the rules the
- * threaded server's line reader keeps -- lines end in LF or CRLF, up to
- * 4 empty lines before the request line are skipped, the head ends at
- * the first empty line after it, and no line nor the head as a whole is
- * longer than cap, and none holds a NUL. Each call is handed every byte so far
- * (buf, n: the same bytes as the last call's and maybe more) and f, zeroed
- * before the first, carries where the last one stopped, so each byte is looked
- * at once. The head's lines go into out (cap bytes), each ending in LF and the
- * whole NUL-terminated: what cserve_httpd_parse() takes. 1 when the head is
- * complete (f->pos: the bytes it took, f->len: its length in out), 0 while more
- * bytes are needed, -1 to refuse it: *status says with what (400, 431), or 0 to
- * close without a word (a first line too long to be a request). */
+/* The head found in bytes as they come (pure), for a server that reads what's
+ * there rather than a line at a time (loop.h): the rules the threaded
+ * server's line reader keeps -- lines end in LF or CRLF, up to 4 empty lines
+ * before the request line are skipped, the head ends at the first empty line
+ * after it, and no line nor the head as a whole is longer than cap, and none
+ * holds a NUL. Each call is handed every byte so far (buf, len: the same
+ * bytes as the last call's and maybe more) and frame, zeroed before the
+ * first, carries where the last one stopped, so each byte is looked at once.
+ * The head's lines go into out (cap bytes), each ending in LF and the whole
+ * NUL-terminated: what cserve_httpd_parse() takes. 1 when the head is
+ * complete (frame->pos: the bytes it took, frame->len: its length in out), 0
+ * while more bytes are needed, -1 to refuse it: *status says with what (400,
+ * 431), or 0 to close without a word (a first line too long to be a request).
+ * */
 typedef struct {
   size_t pos; /* buf's bytes looked at */
   size_t len; /* out's */
@@ -68,12 +69,12 @@ typedef struct {
   int blanks; /* empty lines before the request line */
 } CSERVE_HTTPD_FRAME;
 
-int cserve_httpd_frame(CSERVE_HTTPD_FRAME *f, const char *buf, size_t n,
+int cserve_httpd_frame(CSERVE_HTTPD_FRAME *frame, const char *buf, size_t len,
                        char *out, size_t cap, int *status, char *err,
                        size_t err_cap);
 
 /* header name's value (case-insensitive name, the first one), or NULL */
-const char *cserve_httpd_header(const CSERVE_HTTPD_REQ *r, const char *name);
+const char *cserve_httpd_header(const CSERVE_HTTPD_REQ *req, const char *name);
 /* status's reason phrase ("Not Found"; "" for one it doesn't know) */
 const char *cserve_httpd_reason(int status);
 
@@ -107,8 +108,8 @@ typedef struct {
   size_t len;
   int owned; /* body is malloc'd: freed after it's sent */
   char headers[4096];
-  long (*pull)(void *ud, char *buf, size_t cap);
-  void (*done)(void *ud);
+  long (*pull)(void *ctx, char *buf, size_t cap);
+  void (*done)(void *ctx);
   void *pull_ud;
   /* > 0: the pulled body's exact length, said as Content-Length (no
    * chunks, the connection kept, a HEAD told it too); a body that comes
@@ -122,45 +123,45 @@ typedef struct {
   /* A stream (the loop's alone, loop.h): a pulled body that stays open.
    * Its pull may return CSERVE_PULL_WAIT -- nothing now -- and the loop
    * parks the connection until cserve_stream_wake() says there's news
-   * or the heartbeat comes round, then pulls again. opened(pull_ud, s)
+   * or the heartbeat comes round, then pulls again. opened(pull_ud, stream)
    * runs on the loop's thread before the head goes, with the handle a
    * waker uses; done() is still called once at the end. A stream is
    * chunked and never keeps its connection. The threaded server refuses
    * one (a 500). */
   int stream;
-  void (*opened)(void *ud, CSERVE_STREAM s);
+  void (*opened)(void *ctx, CSERVE_STREAM stream);
 } CSERVE_HTTPD_REPLY;
 
 /* the reply's body let go: an owned one freed, a pull's done() called
  * (once: pull is cleared) */
-void cserve_httpd_release(CSERVE_HTTPD_REPLY *rep);
+void cserve_httpd_release(CSERVE_HTTPD_REPLY *reply);
 
 /* The reply's head, as both servers write it (pure): status line, the
  * Server header (server "" or NULL: none), the length or chunking, the
- * type, Connection (keep), rep's own lines, the blank line -- into buf
+ * type, Connection (keep), reply's own lines, the blank line -- into buf
  * (cap bytes): its length, or -1 when it doesn't fit. *chunked says
  * whether the body goes out in chunks, *body whether any body follows
- * the head at all (not for HEAD, 1xx, 204, 304). r NULL: a refusal sent
+ * the head at all (not for HEAD, 1xx, 204, 304). req NULL: a refusal sent
  * before a request was understood. */
-int cserve_httpd_head(const char *server, const CSERVE_HTTPD_REQ *r,
-                      const CSERVE_HTTPD_REPLY *rep, int keep, char *buf,
+int cserve_httpd_head(const char *server, const CSERVE_HTTPD_REQ *req,
+                      const CSERVE_HTTPD_REPLY *reply, int keep, char *buf,
                       size_t cap, int *chunked, int *body);
 
 /* whether the connection can carry another request after this reply
  * (more: the per-connection limit allows one): the client asked, and a
  * pulled body of unknown length doesn't end with the connection (HTTP/1.0,
  * or a HEAD, which is said without framing) */
-int cserve_httpd_keep(const CSERVE_HTTPD_REQ *r, const CSERVE_HTTPD_REPLY *rep,
-                      int more);
+int cserve_httpd_keep(const CSERVE_HTTPD_REQ *req,
+                      const CSERVE_HTTPD_REPLY *reply, int more);
 
 /* the reply's text as body: a copy (owned), or a 500 */
-void cserve_httpd_text(CSERVE_HTTPD_REPLY *rep, int status, const char *type,
+void cserve_httpd_text(CSERVE_HTTPD_REPLY *reply, int status, const char *type,
                        const char *body, size_t len);
 
-/* one request's handler: r and its body (length bytes of it, NUL-
- * terminated; NULL without one) in, rep filled (status 0: a 500) */
-typedef void (*CSERVE_HTTPD_FN)(const CSERVE_HTTPD_REQ *r, const char *body,
-                                CSERVE_HTTPD_REPLY *rep, void *ud);
+/* one request's handler: req and its body (length bytes of it, NUL-
+ * terminated; NULL without one) in, reply filled (status 0: a 500) */
+typedef void (*CSERVE_HTTPD_FN)(const CSERVE_HTTPD_REQ *req, const char *body,
+                                CSERVE_HTTPD_REPLY *reply, void *ctx);
 
 typedef struct {
   CSERVE_HTTPD_FN handler;
@@ -172,17 +173,17 @@ typedef struct {
   int max_requests;   /* on one connection (100) */
 } CSERVE_HTTPD;
 
-/* c served until the client closes, a request asks to, a limit is hit or
- * something fails; c closed then. peer is logged only. */
-void cserve_httpd_serve(const CSERVE_HTTPD *h, CSERVE_CONN *c,
+/* conn served until the client closes, a request asks to, a limit is hit or
+ * something fails; conn closed then. peer is logged only. */
+void cserve_httpd_serve(const CSERVE_HTTPD *httpd, CSERVE_CONN *conn,
                         const char *peer);
 
-/* s handed to add with &<>"' as entities (HTML text or an attribute
+/* text handed to add with &<>"' as entities (HTML text or an attribute
  * value), a run at a time: whatever buffer the caller keeps */
-void cserve_httpd_escape(void (*add)(void *ctx, const char *s, size_t n),
-                         void *ctx, const char *s);
+void cserve_httpd_escape(void (*add)(void *ctx, const char *text, size_t len),
+                         void *ctx, const char *text);
 /* body (malloc'd, len bytes; NULL: none) as the reply's, handed over */
-void cserve_httpd_take(CSERVE_HTTPD_REPLY *rep, int status, const char *type,
+void cserve_httpd_take(CSERVE_HTTPD_REPLY *reply, int status, const char *type,
                        char *body, size_t len);
 
 #endif

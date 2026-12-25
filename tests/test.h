@@ -16,7 +16,9 @@ static int cserve_test_fail_count = 0;
       cserve_test_pass_count++;                                                \
       printf("  ok  " __VA_ARGS__);                                            \
       printf("\n");                                                            \
-    } else {                                                                   \
+    }                                                                          \
+                                                                               \
+    else {                                                                     \
       cserve_test_fail_count++;                                                \
       printf("FAIL  " __VA_ARGS__);                                            \
       printf("  (%s:%d)\n", __FILE__, __LINE__);                               \

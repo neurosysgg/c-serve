@@ -27,17 +27,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
     }                                                                          \
   } while (0)
 
-/* data cut at NUL bytes into up to n malloc'd strings (the last takes the
+/* data cut at NUL bytes into up to nparts malloc'd strings (the last takes the
  * rest, NULs and all cut off at its first); missing ones are "". Free
  * with fuzz_free(). */
 static inline void fuzz_split(const uint8_t *data, size_t size, char **part,
-                              int n) {
+                              int nparts) {
   size_t at = 0;
-  for (int i = 0; i < n; i++) {
+  for (int i = 0; i < nparts; i++) {
     size_t end = at;
     while (end < size && data[end] != 0) {
       end++;
     }
+
     part[i] = malloc(end - at + 1);
     memcpy(part[i], data + at, end - at);
     part[i][end - at] = '\0';
@@ -45,40 +46,45 @@ static inline void fuzz_split(const uint8_t *data, size_t size, char **part,
   }
 }
 
-static inline void fuzz_free(char **part, int n) {
-  for (int i = 0; i < n; i++) {
+static inline void fuzz_free(char **part, int nparts) {
+  for (int i = 0; i < nparts; i++) {
     free(part[i]);
   }
 }
 
 /* the whole input as one string (cut at its first NUL) */
 static inline char *fuzz_str(const uint8_t *data, size_t size) {
-  char *s = malloc(size + 1);
-  memcpy(s, data, size);
-  s[size] = '\0';
-  return s;
+  char *text = malloc(size + 1);
+  memcpy(text, data, size);
+  text[size] = '\0';
+
+  return text;
 }
 
-/* s[0..n) is well-formed UTF-8 */
-static inline int fuzz_utf8_ok(const char *s, size_t n) {
-  const unsigned char *u = (const unsigned char *)s;
-  for (size_t i = 0; i < n;) {
-    unsigned char c = u[i];
-    size_t len = c < 0x80                 ? 1
-                 : c >= 0xc2 && c <= 0xdf ? 2
-                 : c >= 0xe0 && c <= 0xef ? 3
-                 : c >= 0xf0 && c <= 0xf4 ? 4
-                                          : 0;
-    if (!len || i + len > n) {
+/* text[0..len) is well-formed UTF-8 */
+static inline int fuzz_utf8_ok(const char *text, size_t len) {
+  const unsigned char *bytes = (const unsigned char *)text;
+  for (size_t i = 0; i < len;) {
+    unsigned char lead = bytes[i];
+    size_t char_len = lead < 0x80                    ? 1
+                      : lead >= 0xc2 && lead <= 0xdf ? 2
+                      : lead >= 0xe0 && lead <= 0xef ? 3
+                      : lead >= 0xf0 && lead <= 0xf4 ? 4
+                                                     : 0;
+
+    if (!char_len || i + char_len > len) {
       return 0;
     }
-    for (size_t k = 1; k < len; k++) {
-      if ((u[i + k] & 0xc0) != 0x80) {
+
+    for (size_t k = 1; k < char_len; k++) {
+      if ((bytes[i + k] & 0xc0) != 0x80) {
         return 0;
       }
     }
-    i += len;
+
+    i += char_len;
   }
+
   return 1;
 }
 

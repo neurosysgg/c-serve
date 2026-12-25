@@ -57,7 +57,7 @@
  * the milliseconds, and the address family -- never the address. */
 
 typedef struct {
-  /* runs on a worker: r and its body in, rep filled (status 0: a 500) */
+  /* runs on a worker: req and its body in, reply filled (status 0: a 500) */
   CSERVE_HTTPD_FN handler;
   void *ud;
   const char *server; /* the Server header ("" or NULL: none) */
@@ -75,7 +75,7 @@ typedef struct {
    * whose handler is slow (a password checked). Those hold at most half
    * the workers, queued or running; past that a 503 with Retry-After at
    * once, so a flood of them never makes a page wait. NULL: none is */
-  int (*slow)(const CSERVE_HTTPD_REQ *r, void *ud);
+  int (*slow)(const CSERVE_HTTPD_REQ *req, void *ctx);
   int streams_max;   /* streams open at once (httpd.h's stream; 256): past
                         it a stream is refused with a 503 before its head */
   int heartbeat_ms;  /* a waiting stream is pulled at least this often, so
@@ -87,39 +87,39 @@ typedef struct {
 
 typedef struct CSERVE_LOOP CSERVE_LOOP;
 
-/* a loop under cfg (copied; 0 fields take their defaults), its pool
+/* a loop under config (copied; 0 fields take their defaults), its pool
  * started, or NULL with why in err */
-CSERVE_LOOP *cserve_loop_new(const CSERVE_LOOP_CONFIG *cfg, char *err,
+CSERVE_LOOP *cserve_loop_new(const CSERVE_LOOP_CONFIG *config, char *err,
                              size_t err_cap);
 /* fd (listening, non-blocking: cserve_listen_socket()) served, with TLS
  * from the first byte when tls is set: 0, or -1 with why in err. The
  * loop closes fd when it's freed. */
-int cserve_loop_listen(CSERVE_LOOP *l, int fd, CSERVE_TLS_SERVER *tls,
+int cserve_loop_listen(CSERVE_LOOP *loop, int fd, CSERVE_TLS_SERVER *tls,
                        char *err, size_t err_cap);
 /* A stream (httpd.h) told there's news: its pull is called again soon,
  * on the loop's thread. Any thread may call it while the loop runs -- a
  * handler on a worker, typically -- and a wake for a stream that has
  * ended lands on nothing. */
-void cserve_stream_wake(CSERVE_STREAM s);
+void cserve_stream_wake(CSERVE_STREAM stream);
 
 /* Before cserve_loop_run(): fd (the caller's, never closed here) watched:
  * whenever it's readable,
- * fn(ud) runs on the loop's thread, between its events -- so it may
+ * fn(ctx) runs on the loop's thread, between its events -- so it may
  * touch what only that thread does (cserve_tls_names_reload(): a
  * handshake runs there), and must drain fd and return soon. 0, or -1
  * with why in err. */
-int cserve_loop_watch(CSERVE_LOOP *l, int fd, void (*fn)(void *ud), void *ud,
-                      char *err, size_t err_cap);
+int cserve_loop_watch(CSERVE_LOOP *loop, int fd, void (*fn)(void *ctx),
+                      void *ctx, char *err, size_t err_cap);
 /* serves until stop_fd turns readable: then the listeners close, idle
  * connections go, and the rest have grace_ms to finish (5 s) before
  * they're cut. 0, or -1 with why in err (epoll failed). */
-int cserve_loop_run(CSERVE_LOOP *l, int stop_fd, int grace_ms, char *err,
+int cserve_loop_run(CSERVE_LOOP *loop, int stop_fd, int grace_ms, char *err,
                     size_t err_cap);
 /* every connection closed, the pool joined (requests it holds still
  * run), the listeners closed */
-void cserve_loop_free(CSERVE_LOOP *l);
+void cserve_loop_free(CSERVE_LOOP *loop);
 
 /* connections open now (the tests' gauge) */
-int cserve_loop_conns(const CSERVE_LOOP *l);
+int cserve_loop_conns(const CSERVE_LOOP *loop);
 
 #endif

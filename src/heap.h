@@ -19,16 +19,16 @@ typedef struct {
 } CSERVE_HEAP;
 
 /* room for cap nodes: 0, or -1 (out of memory) */
-int cserve_heap_init(CSERVE_HEAP *h, int cap);
-void cserve_heap_free(CSERVE_HEAP *h);
+int cserve_heap_init(CSERVE_HEAP *heap, int cap);
+void cserve_heap_free(CSERVE_HEAP *heap);
 
 /* node due at at: put in, or moved when it's in already. 0, or -1 when
  * the heap is full (node left as it was) */
-int cserve_heap_set(CSERVE_HEAP *h, CSERVE_HEAP_NODE *node, long at);
+int cserve_heap_set(CSERVE_HEAP *heap, CSERVE_HEAP_NODE *node, long at);
 /* node out of the heap (nothing when it isn't in it) */
-void cserve_heap_remove(CSERVE_HEAP *h, CSERVE_HEAP_NODE *node);
+void cserve_heap_remove(CSERVE_HEAP *heap, CSERVE_HEAP_NODE *node);
 /* the node due first, or NULL when the heap is empty */
-CSERVE_HEAP_NODE *cserve_heap_min(const CSERVE_HEAP *h);
+CSERVE_HEAP_NODE *cserve_heap_min(const CSERVE_HEAP *heap);
 
 /* a fresh node: in no heap */
 #define CSERVE_HEAP_NODE_INIT {.at = 0, .index = -1}

@@ -10,30 +10,35 @@
 #include <stdio.h>
 #include <string.h>
 
-#define N(a) (sizeof(a) / sizeof *(a))
+#define COUNT(array) (sizeof(array) / sizeof *(array))
 
 static void test_goldens(void) {
   int bad = 0;
-  for (size_t i = 0; i < N(GOLD_PASSWORD); i++) {
-    const char *d = GOLD_PASSWORD[i].digest, *p = GOLD_PASSWORD[i].password;
-    int valid = cserve_password_valid(d);
-    int match = cserve_password_matches(d, p, strlen(p));
+  for (size_t i = 0; i < COUNT(GOLD_PASSWORD); i++) {
+    const char *digest = GOLD_PASSWORD[i].digest;
+    const char *password = GOLD_PASSWORD[i].password;
+    int valid = cserve_password_valid(digest);
+    int match = cserve_password_matches(digest, password, strlen(password));
+
     if (valid != GOLD_PASSWORD[i].valid || match != GOLD_PASSWORD[i].match) {
-      printf("    %s / %s: valid %d match %d\n", d, p, valid, match);
+      printf("    %s / %s: valid %d match %d\n", digest, password, valid,
+             match);
       bad++;
     }
   }
+
   CSERVE_TEST_ASSERT(!bad,
                      "digests and passwords as PasswordHash decides (%zu)",
-                     N(GOLD_PASSWORD));
+                     COUNT(GOLD_PASSWORD));
 }
 
 static void test_unmatchable(void) {
-  const char *u = cserve_password_unmatchable();
+  const char *digest = cserve_password_unmatchable();
   CSERVE_TEST_ASSERT(
-      cserve_password_valid(u) && !strncmp(u, "$pbkdf2-sha256$600000$", 22) &&
-          !cserve_password_matches(u, "", 0) &&
-          !cserve_password_matches(u, u, strlen(u)),
+      cserve_password_valid(digest) &&
+          !strncmp(digest, "$pbkdf2-sha256$600000$", 22) &&
+          !cserve_password_matches(digest, "", 0) &&
+          !cserve_password_matches(digest, digest, strlen(digest)),
       "the unmatchable digest is a real one at the default cost, matching "
       "nothing");
   CSERVE_TEST_ASSERT(!cserve_password_matches(NULL, "x", 1),
@@ -44,5 +49,6 @@ int main(void) {
   printf("password_test\n");
   test_goldens();
   test_unmatchable();
+
   return cserve_test_summary();
 }

@@ -14,15 +14,15 @@ typedef struct CSERVE_WAKE CSERVE_WAKE;
 
 /* a ring of cap tags, or NULL with why in err */
 CSERVE_WAKE *cserve_wake_new(size_t cap, char *err, size_t err_cap);
-void cserve_wake_free(CSERVE_WAKE *w);
+void cserve_wake_free(CSERVE_WAKE *wake);
 /* readable while a tag waits (or the ring overflowed) */
-int cserve_wake_fd(const CSERVE_WAKE *w);
+int cserve_wake_fd(const CSERVE_WAKE *wake);
 /* tag queued, from any thread */
-void cserve_wake_post(CSERVE_WAKE *w, uint64_t tag);
+void cserve_wake_post(CSERVE_WAKE *wake, uint64_t tag);
 /* up to cap tags into out, the fd drained once it's empty: how many;
  * *overflowed set (and cleared in the ring) when tags were lost since
  * the last take */
-size_t cserve_wake_take(CSERVE_WAKE *w, uint64_t *out, size_t cap,
+size_t cserve_wake_take(CSERVE_WAKE *wake, uint64_t *out, size_t cap,
                         int *overflowed);
 
 #endif

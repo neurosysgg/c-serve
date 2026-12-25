@@ -9,7 +9,7 @@ struct sockaddr;
  * 0 lets it be tried, non-zero skips it with why ("127.0.0.1 is
  * loopback", why_cap bytes). net.h's cserve_net_public_only() is the usual
  * policy */
-typedef int (*CSERVE_ADDR_CHECK)(void *ctx, const struct sockaddr *sa,
+typedef int (*CSERVE_ADDR_CHECK)(void *ctx, const struct sockaddr *addr,
                                  char *why, size_t why_cap);
 
 /* The HTTP client's request and reply (net.h): what a caller fills in and
@@ -73,11 +73,11 @@ typedef struct {
 
 /* where http_stream() hands a reply as it arrives */
 typedef struct {
-  /* the last reply's status and headers are in rep (its body ""), before
+  /* the last reply's status and headers are in reply (its body ""), before
    * any of the body; optional. Non-zero stops (http_stream() returns 0) */
-  int (*head)(void *ctx, const CSERVE_HTTP_REPLY *rep);
+  int (*head)(void *ctx, const CSERVE_HTTP_REPLY *reply);
   /* the next piece of the body, decoded. Non-zero stops */
-  int (*body)(void *ctx, const char *buf, size_t n);
+  int (*body)(void *ctx, const char *buf, size_t len);
   void *ctx;
 } CSERVE_HTTP_SINK;
 

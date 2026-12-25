@@ -22,17 +22,18 @@ static char g_root[PATH_MAX];
 static void put(const char *rel, const char *text) {
   char path[PATH_MAX];
   snprintf(path, sizeof path, "%s/%s", g_dir, rel);
-  FILE *f = fopen(path, "w");
-  if (f) {
-    fputs(text, f);
-    fclose(f);
+  FILE *file = fopen(path, "w");
+
+  if (file) {
+    fputs(text, file);
+    fclose(file);
   }
 }
 
-static const char *kind_name(CSERVE_STATIC_KIND k) {
-  return k == CSERVE_STATIC_FILE    ? "file"
-         : k == CSERVE_STATIC_FRONT ? "the front"
-                                    : "refused";
+static const char *kind_name(CSERVE_STATIC_KIND kind) {
+  return kind == CSERVE_STATIC_FILE    ? "file"
+         : kind == CSERVE_STATIC_FRONT ? "the front"
+                                       : "refused";
 }
 
 static void test_route(void) {
@@ -46,6 +47,7 @@ static void test_route(void) {
   put("public/sub/x.php", "<?php");
   put("public/sub/page.html", "<p>");
   char link[PATH_MAX];
+
   snprintf(link, sizeof link, "%s/out.txt", g_root);
   CSERVE_TEST_ASSERT(symlink(path, link) == 0, "a symlink out of the root");
 
@@ -54,7 +56,7 @@ static void test_route(void) {
     CSERVE_STATIC_KIND kind, front_kind; /* climb_front 0, 1 */
     const char *file;                    /* under the root */
     int immutable;
-  } T[] = {
+  } CASES[] = {
       {"/app.css", CSERVE_STATIC_FILE, CSERVE_STATIC_FILE, "/app.css", 0},
       {"//sub//page.html", CSERVE_STATIC_FILE, CSERVE_STATIC_FILE,
        "/sub/page.html", 0},
@@ -82,22 +84,28 @@ static void test_route(void) {
       {"app.css", CSERVE_STATIC_BAD, CSERVE_STATIC_BAD, NULL, 0},
   };
   for (int front = 0; front < 2; front++) {
-    CSERVE_STATIC s = {.root = g_root, .climb_front = front};
-    for (size_t i = 0; i < sizeof T / sizeof *T; i++) {
-      CSERVE_STATIC_ROUTE rt;
-      cserve_static_route(&s, T[i].path, &rt);
-      CSERVE_STATIC_KIND want_kind = front ? T[i].front_kind : T[i].kind;
+    CSERVE_STATIC site = {.root = g_root, .climb_front = front};
+    for (size_t i = 0; i < sizeof CASES / sizeof *CASES; i++) {
+      CSERVE_STATIC_ROUTE found;
+      cserve_static_route(&site, CASES[i].path, &found);
+
+      CSERVE_STATIC_KIND want_kind =
+          front ? CASES[i].front_kind : CASES[i].kind;
       char want[PATH_MAX] = "";
-      if (T[i].file) {
-        snprintf(want, sizeof want, "%s%s", g_root, T[i].file);
+
+      if (CASES[i].file) {
+        snprintf(want, sizeof want, "%s%s", g_root, CASES[i].file);
       }
-      CSERVE_TEST_ASSERT(
-          rt.kind == want_kind && (!T[i].file || !strcmp(rt.file, want)) &&
-              rt.immutable == T[i].immutable,
-          "%s%s -> %s %s", front ? "(climb front) " : "", T[i].path,
-          kind_name(rt.kind), rt.immutable ? "(immutable)" : "");
+
+      CSERVE_TEST_ASSERT(found.kind == want_kind &&
+                             (!CASES[i].file || !strcmp(found.file, want)) &&
+                             found.immutable == CASES[i].immutable,
+                         "%s%s -> %s %s", front ? "(climb front) " : "",
+                         CASES[i].path, kind_name(found.kind),
+                         found.immutable ? "(immutable)" : "");
     }
   }
+
   CSERVE_TEST_ASSERT(
       !strcmp(cserve_static_mime("a/b.JS"), "text/javascript; charset=utf-8") &&
           !strcmp(cserve_static_mime("x.woff2"), "font/woff2") &&
@@ -114,163 +122,179 @@ static void test_route(void) {
       ".htaccess's cache tiers");
 }
 
-/* a request's head (Host added) parsed into r: 0, or -1 */
+/* a request's head (Host added) parsed into req: 0, or -1 */
 static int request(char *buf, size_t cap, const char *method,
-                   const char *target, const char *extra, CSERVE_HTTPD_REQ *r) {
+                   const char *target, const char *extra,
+                   CSERVE_HTTPD_REQ *req) {
   snprintf(buf, cap, "%s %s HTTP/1.1\r\nHost: h\r\n%s\r\n", method, target,
            extra);
   char err[128];
-  return cserve_httpd_parse(buf, r, err, sizeof err) == 0 ? 0 : -1;
+  return cserve_httpd_parse(buf, req, err, sizeof err) == 0 ? 0 : -1;
 }
 
-/* path served for method (with extra headers): the reply in rep */
+/* path served for method (with extra headers): the reply in reply */
 static void serve(const char *method, const char *path, const char *extra,
-                  CSERVE_HTTPD_REPLY *rep) {
+                  CSERVE_HTTPD_REPLY *reply) {
   char buf[1024];
-  CSERVE_HTTPD_REQ r;
-  CSERVE_STATIC s = {.root = g_root};
-  CSERVE_STATIC_ROUTE rt;
-  memset(rep, 0, sizeof *rep);
-  if (request(buf, sizeof buf, method, path, extra, &r) != 0) {
+  CSERVE_HTTPD_REQ req;
+  CSERVE_STATIC site = {.root = g_root};
+  CSERVE_STATIC_ROUTE found;
+
+  memset(reply, 0, sizeof *reply);
+  if (request(buf, sizeof buf, method, path, extra, &req) != 0) {
     return;
   }
-  cserve_static_route(&s, r.path, &rt);
-  if (rt.kind == CSERVE_STATIC_FILE) {
-    cserve_static_serve(&r, &rt, rep);
+
+  cserve_static_route(&site, req.path, &found);
+  if (found.kind == CSERVE_STATIC_FILE) {
+    cserve_static_serve(&req, &found, reply);
   }
 }
 
-static void done(CSERVE_HTTPD_REPLY *rep) {
-  if (rep->owned) {
-    free(rep->body);
+static void done(CSERVE_HTTPD_REPLY *reply) {
+  if (reply->owned) {
+    free(reply->body);
   }
 }
 
 static void test_serve(void) {
-  CSERVE_HTTPD_REPLY rep;
-  serve("GET", "/app.css", "", &rep);
+  CSERVE_HTTPD_REPLY reply;
+  serve("GET", "/app.css", "", &reply);
   CSERVE_TEST_ASSERT(
-      rep.status == 200 && rep.len == 6 && !memcmp(rep.body, "body{}", 6) &&
-          !strcmp(rep.type, "text/css; charset=utf-8") &&
-          strstr(rep.headers, "Cache-Control: public, max-age=3600\r\n") &&
-          strstr(rep.headers, "X-Content-Type-Options: nosniff"),
+      reply.status == 200 && reply.len == 6 &&
+          !memcmp(reply.body, "body{}", 6) &&
+          !strcmp(reply.type, "text/css; charset=utf-8") &&
+          strstr(reply.headers, "Cache-Control: public, max-age=3600\r\n") &&
+          strstr(reply.headers, "X-Content-Type-Options: nosniff"),
       "a file: its body, type and cache tier");
-  char etag[80] = "", extra[160];
-  const char *e = strstr(rep.headers, "ETag: ");
-  if (e) {
-    snprintf(etag, sizeof etag, "%.*s", (int)strcspn(e + 6, "\r"), e + 6);
+  char etag[80] = "";
+  char extra[160];
+  const char *line = strstr(reply.headers, "ETag: ");
+
+  if (line) {
+    snprintf(etag, sizeof etag, "%.*s", (int)strcspn(line + 6, "\r"), line + 6);
   }
-  done(&rep);
+
+  done(&reply);
   snprintf(extra, sizeof extra, "If-None-Match: \"x\", %s\r\n", etag);
-  serve("GET", "/app.css", extra, &rep);
-  CSERVE_TEST_ASSERT(etag[0] == 'W' && rep.status == 304 && !rep.len &&
-                         strstr(rep.headers, etag),
+  serve("GET", "/app.css", extra, &reply);
+  CSERVE_TEST_ASSERT(etag[0] == 'W' && reply.status == 304 && !reply.len &&
+                         strstr(reply.headers, etag),
                      "its ETag again: 304, the ETag kept (%s)", etag);
-  done(&rep);
-  serve("GET", "/app.css", "If-None-Match: W/\"other\"\r\n", &rep);
-  CSERVE_TEST_ASSERT(rep.status == 200, "another ETag: 200");
-  done(&rep);
-  serve("GET", "/assets/js/v-0123abcd/main.js", "", &rep);
-  CSERVE_TEST_ASSERT(rep.status == 200 && strstr(rep.headers, "immutable"),
+  done(&reply);
+  serve("GET", "/app.css", "If-None-Match: W/\"other\"\r\n", &reply);
+  CSERVE_TEST_ASSERT(reply.status == 200, "another ETag: 200");
+  done(&reply);
+  serve("GET", "/assets/js/v-0123abcd/main.js", "", &reply);
+  CSERVE_TEST_ASSERT(reply.status == 200 && strstr(reply.headers, "immutable"),
                      "a stamped asset: kept a year");
-  done(&rep);
-  serve("POST", "/app.css", "Content-Length: 0\r\n", &rep);
-  CSERVE_TEST_ASSERT(rep.status == 405 &&
-                         !strcmp(rep.headers, "Allow: GET, HEAD\r\n"),
+  done(&reply);
+  serve("POST", "/app.css", "Content-Length: 0\r\n", &reply);
+  CSERVE_TEST_ASSERT(reply.status == 405 &&
+                         !strcmp(reply.headers, "Allow: GET, HEAD\r\n"),
                      "a POST to a file: 405, GET and HEAD allowed");
-  done(&rep);
+  done(&reply);
 }
 
 /* rel's mtime set to sec (since the epoch) */
 static void age(const char *rel, long sec) {
   char path[PATH_MAX];
   snprintf(path, sizeof path, "%s/%s", g_dir, rel);
-  struct timespec ts[2] = {{sec, 0}, {sec, 0}};
-  utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW);
+  struct timespec times[2] = {{sec, 0}, {sec, 0}};
+
+  utimensat(AT_FDCWD, path, times, AT_SYMLINK_NOFOLLOW);
 }
 
 static void test_accepts(void) {
   static const struct {
     const char *ae;
     int gzip;
-  } T[] = {{NULL, 0},
-           {"", 0},
-           {"gzip", 1},
-           {"gzip, deflate, br", 1},
-           {"br;q=1.0, gzip;q=0.8, *;q=0.1", 1},
-           {"x-gzip", 1},
-           {"GZIP", 1},
-           {"gzip;q=0", 0},
-           {"gzip; q=0.000", 0},
-           {"gzip;Q=0.", 0},
-           {"gzip;q=0.001", 1},
-           {"*", 1},
-           {"*;q=0", 0},
-           {"*, gzip;q=0", 0},
-           {"gzip;q=0, *", 0},
-           {"identity", 0},
-           {"deflate, br", 0},
-           {"gzipx", 0},
-           {",,; ;q=,gzip", 1}};
+  } CASES[] = {{NULL, 0},
+               {"", 0},
+               {"gzip", 1},
+               {"gzip, deflate, br", 1},
+               {"br;q=1.0, gzip;q=0.8, *;q=0.1", 1},
+               {"x-gzip", 1},
+               {"GZIP", 1},
+               {"gzip;q=0", 0},
+               {"gzip; q=0.000", 0},
+               {"gzip;Q=0.", 0},
+               {"gzip;q=0.001", 1},
+               {"*", 1},
+               {"*;q=0", 0},
+               {"*, gzip;q=0", 0},
+               {"gzip;q=0, *", 0},
+               {"identity", 0},
+               {"deflate, br", 0},
+               {"gzipx", 0},
+               {",,; ;q=,gzip", 1}};
   int bad = 0;
-  for (size_t i = 0; i < sizeof T / sizeof *T; i++) {
-    if (cserve_static_accepts_gzip(T[i].ae) != T[i].gzip) {
-      printf("    \"%s\": %d\n", T[i].ae ? T[i].ae : "(none)", !T[i].gzip);
+
+  for (size_t i = 0; i < sizeof CASES / sizeof *CASES; i++) {
+    if (cserve_static_accepts_gzip(CASES[i].ae) != CASES[i].gzip) {
+      printf("    \"%s\": %d\n", CASES[i].ae ? CASES[i].ae : "(none)",
+             !CASES[i].gzip);
       bad++;
     }
   }
+
   CSERVE_TEST_ASSERT(!bad, "Accept-Encoding: who takes gzip (%zu cases)",
-                     sizeof T / sizeof *T);
+                     sizeof CASES / sizeof *CASES);
 }
 
 static void test_gzip(void) {
-  CSERVE_HTTPD_REPLY rep;
+  CSERVE_HTTPD_REPLY reply;
   put("public/style.css", "body{color:red}");
   put("public/style.css.gz", "the copy");
   age("public/style.css", 1000000);
   age("public/style.css.gz", 1000001);
-  serve("GET", "/style.css", "", &rep);
-  CSERVE_TEST_ASSERT(rep.status == 200 && rep.len == 15 &&
-                         strstr(rep.headers, "Vary: Accept-Encoding\r\n") &&
-                         !strstr(rep.headers, "Content-Encoding"),
+  serve("GET", "/style.css", "", &reply);
+  CSERVE_TEST_ASSERT(reply.status == 200 && reply.len == 15 &&
+                         strstr(reply.headers, "Vary: Accept-Encoding\r\n") &&
+                         !strstr(reply.headers, "Content-Encoding"),
                      "a file with a copy, to a client without gzip: the file, "
                      "Vary");
   char plain[80] = "";
-  const char *e = strstr(rep.headers, "ETag: ");
-  snprintf(plain, sizeof plain, "%.*s", e ? (int)strcspn(e, "\r") : 0,
-           e ? e : "");
-  done(&rep);
-  serve("GET", "/style.css", "Accept-Encoding: gzip, br\r\n", &rep);
-  CSERVE_TEST_ASSERT(rep.status == 200 && rep.len == 8 &&
-                         !memcmp(rep.body, "the copy", 8) &&
-                         !strcmp(rep.type, "text/css; charset=utf-8") &&
-                         strstr(rep.headers, "Content-Encoding: gzip\r\n") &&
-                         strstr(rep.headers, "Vary: Accept-Encoding\r\n") &&
-                         *plain && !strstr(rep.headers, plain),
+  const char *etag = strstr(reply.headers, "ETag: ");
+
+  snprintf(plain, sizeof plain, "%.*s", etag ? (int)strcspn(etag, "\r") : 0,
+           etag ? etag : "");
+  done(&reply);
+  serve("GET", "/style.css", "Accept-Encoding: gzip, br\r\n", &reply);
+  CSERVE_TEST_ASSERT(reply.status == 200 && reply.len == 8 &&
+                         !memcmp(reply.body, "the copy", 8) &&
+                         !strcmp(reply.type, "text/css; charset=utf-8") &&
+                         strstr(reply.headers, "Content-Encoding: gzip\r\n") &&
+                         strstr(reply.headers, "Vary: Accept-Encoding\r\n") &&
+                         *plain && !strstr(reply.headers, plain),
                      "to one that takes gzip: the copy, its own ETag, the "
                      "file's type");
-  done(&rep);
-  serve("GET", "/style.css", "Accept-Encoding: gzip;q=0\r\n", &rep);
-  CSERVE_TEST_ASSERT(rep.len == 15 && !strstr(rep.headers, "Content-Encoding"),
+  done(&reply);
+  serve("GET", "/style.css", "Accept-Encoding: gzip;q=0\r\n", &reply);
+  CSERVE_TEST_ASSERT(reply.len == 15 &&
+                         !strstr(reply.headers, "Content-Encoding"),
                      "gzip refused with q=0: the file");
-  done(&rep);
+  done(&reply);
   age("public/style.css", 1000002);
-  serve("GET", "/style.css", "Accept-Encoding: gzip\r\n", &rep);
-  CSERVE_TEST_ASSERT(rep.len == 15 &&
-                         !strstr(rep.headers, "Content-Encoding") &&
-                         !strstr(rep.headers, "Vary"),
+  serve("GET", "/style.css", "Accept-Encoding: gzip\r\n", &reply);
+  CSERVE_TEST_ASSERT(reply.len == 15 &&
+                         !strstr(reply.headers, "Content-Encoding") &&
+                         !strstr(reply.headers, "Vary"),
                      "a copy older than its file: never served");
-  done(&rep);
+  done(&reply);
   put("public/other.css", "p{}");
-  char from[PATH_MAX], to[PATH_MAX];
+  char from[PATH_MAX];
+  char gz_path[PATH_MAX];
+
   snprintf(from, sizeof from, "%s/public/style.css.gz", g_dir);
-  snprintf(to, sizeof to, "%s/public/other.css.gz", g_dir);
-  (void)!symlink(from, to);
+  snprintf(gz_path, sizeof gz_path, "%s/public/other.css.gz", g_dir);
+  (void)!symlink(from, gz_path);
   age("public/other.css", 1000000);
-  serve("GET", "/other.css", "Accept-Encoding: gzip\r\n", &rep);
-  CSERVE_TEST_ASSERT(rep.len == 3 && !strstr(rep.headers, "Content-Encoding"),
+  serve("GET", "/other.css", "Accept-Encoding: gzip\r\n", &reply);
+  CSERVE_TEST_ASSERT(reply.len == 3 &&
+                         !strstr(reply.headers, "Content-Encoding"),
                      "a copy that's a symlink: never served");
-  done(&rep);
+  done(&reply);
 }
 
 int main(void) {
@@ -278,24 +302,29 @@ int main(void) {
     CSERVE_TEST_ASSERT(0, "a scratch dir");
     return cserve_test_summary();
   }
+
   const char *dirs[] = {"public", "public/assets", "public/assets/js",
                         "public/sub"};
   char pub[PATH_MAX];
+
   for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
     snprintf(pub, sizeof pub, "%s/%s", g_dir, dirs[i]);
     mkdir(pub, 0700);
   }
+
   snprintf(pub, sizeof pub, "%s/public", g_dir);
   if (!realpath(pub, g_root)) {
     return 1;
   }
+
   test_route();
   test_serve();
   test_accepts();
   test_gzip();
-  char rm[PATH_MAX + 16];
-  snprintf(rm, sizeof rm, "rm -rf '%s'", g_dir);
-  int rc = system(rm);
+  char command[PATH_MAX + 16];
+  snprintf(command, sizeof command, "rm -rf '%s'", g_dir);
+  int rc = system(command);
+
   (void)rc;
   return cserve_test_summary();
 }

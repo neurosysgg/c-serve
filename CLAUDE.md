@@ -109,6 +109,10 @@ ctui-remote's and `cserve-front`'s alone, and the box's binary never calls it.
   has failed.
 - Names are `cserve_*` / `CSERVE_*`. Functions return 0 or -1 with why in `err` (`err_cap`
   bytes); reject and say why rather than crash.
+- **Parameters and locals say what they hold** (`conn`, `line_len`, `value_begin`). The same thing has
+  the same name everywhere: `loop`, `conn`, `req`, `reply`, `tls`, `server`, `arena`, `node`, `elem`,
+  `ctx`. The words of the standards stay; those and the other short names are explained in
+  `NAMES.md`: a new one goes there too, in plain words.
 - `-std=c11`. Split a file past ~1000 lines. ctui's style (`.clang-format`, a copy); `make
   format` applies it.
 - Commit only when asked. A change here reaches ctui-wm by bumping its submodule.

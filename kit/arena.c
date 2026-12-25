@@ -22,90 +22,107 @@ struct CSERVE_ARENA {
 
 CSERVE_ARENA *cserve_arena_new(void) { return calloc(1, sizeof(CSERVE_ARENA)); }
 
-void cserve_arena_free(CSERVE_ARENA *a) {
-  if (!a) {
+void cserve_arena_free(CSERVE_ARENA *arena) {
+  if (!arena) {
     return;
   }
-  for (CHUNK_HEAD *c = a->head, *next; c; c = next) {
-    next = c->next;
-    free(c);
+
+  for (CHUNK_HEAD *chunk = arena->head, *next; chunk; chunk = next) {
+    next = chunk->next;
+    free(chunk);
   }
-  free(a);
+
+  free(arena);
 }
 
-void *cserve_arena_alloc(CSERVE_ARENA *a, size_t n) {
+void *cserve_arena_alloc(CSERVE_ARENA *arena, size_t len) {
   const size_t align = alignof(max_align_t);
-  if (n > ((size_t)-1 >> 1)) {
-    cserve_arena_fail(a, "an allocation of %zu bytes", n);
+  if (len > ((size_t)-1 >> 1)) {
+    cserve_arena_fail(arena, "an allocation of %zu bytes", len);
     return NULL;
   }
-  n = n ? (n + align - 1) / align * align : align;
-  CHUNK_HEAD *c = a->head;
-  if (!c || c->cap - c->used < n) {
-    size_t cap = n > CHUNK ? n : CHUNK;
-    if (!(c = malloc(sizeof *c + cap))) {
-      cserve_arena_fail(a, "out of memory (%zu bytes)", n);
+
+  len = len ? (len + align - 1) / align * align : align;
+  CHUNK_HEAD *chunk = arena->head;
+
+  if (!chunk || chunk->cap - chunk->used < len) {
+    size_t cap = len > CHUNK ? len : CHUNK;
+    if (!(chunk = malloc(sizeof *chunk + cap))) {
+      cserve_arena_fail(arena, "out of memory (%zu bytes)", len);
       return NULL;
     }
-    c->used = 0;
-    c->cap = cap;
+
+    chunk->used = 0;
+    chunk->cap = cap;
+
     /* a big one goes behind the current chunk, which keeps its room */
-    if (a->head && cap > CHUNK) {
-      c->next = a->head->next;
-      a->head->next = c;
-    } else {
-      c->next = a->head;
-      a->head = c;
+    if (arena->head && cap > CHUNK) {
+      chunk->next = arena->head->next;
+      arena->head->next = chunk;
+    }
+
+    else {
+      chunk->next = arena->head;
+      arena->head = chunk;
     }
   }
-  void *p = c->data + c->used;
-  c->used += n;
-  memset(p, 0, n);
-  return p;
+
+  void *room = chunk->data + chunk->used;
+  chunk->used += len;
+  memset(room, 0, len);
+
+  return room;
 }
 
-char *cserve_arena_strndup(CSERVE_ARENA *a, const char *s, size_t n) {
-  char *p = n < (size_t)-1 ? cserve_arena_alloc(a, n + 1) : NULL;
-  if (!p) {
+char *cserve_arena_strndup(CSERVE_ARENA *arena, const char *text, size_t len) {
+  char *copy = len < (size_t)-1 ? cserve_arena_alloc(arena, len + 1) : NULL;
+  if (!copy) {
     return "";
   }
-  memcpy(p, s, n);
-  return p;
+
+  memcpy(copy, text, len);
+  return copy;
 }
 
-char *cserve_arena_strdup(CSERVE_ARENA *a, const char *s) {
-  return cserve_arena_strndup(a, s, strlen(s));
+char *cserve_arena_strdup(CSERVE_ARENA *arena, const char *text) {
+  return cserve_arena_strndup(arena, text, strlen(text));
 }
 
-char *cserve_arena_printf(CSERVE_ARENA *a, const char *fmt, ...) {
+char *cserve_arena_printf(CSERVE_ARENA *arena, const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  int n = vsnprintf(NULL, 0, fmt, ap);
+  int len = vsnprintf(NULL, 0, fmt, ap);
   va_end(ap);
-  char *p = n >= 0 ? cserve_arena_alloc(a, (size_t)n + 1) : NULL;
-  if (!p) {
-    if (n < 0) {
-      cserve_arena_fail(a, "an unformattable \"%s\"", fmt);
+  char *text = len >= 0 ? cserve_arena_alloc(arena, (size_t)len + 1) : NULL;
+
+  if (!text) {
+    if (len < 0) {
+      cserve_arena_fail(arena, "an unformattable \"%s\"", fmt);
     }
+
     return "";
   }
+
   va_start(ap, fmt);
-  vsnprintf(p, (size_t)n + 1, fmt, ap);
+  vsnprintf(text, (size_t)len + 1, fmt, ap);
   va_end(ap);
-  return p;
+
+  return text;
 }
 
-void cserve_arena_fail(CSERVE_ARENA *a, const char *fmt, ...) {
-  if (a->failed) {
+void cserve_arena_fail(CSERVE_ARENA *arena, const char *fmt, ...) {
+  if (arena->failed) {
     return;
   }
-  a->failed = 1;
+
+  arena->failed = 1;
   va_list ap;
+
   va_start(ap, fmt);
-  vsnprintf(a->error, sizeof a->error, fmt, ap);
+  vsnprintf(arena->error, sizeof arena->error, fmt, ap);
   va_end(ap);
 }
 
-const char *cserve_arena_error(const CSERVE_ARENA *a) {
-  return a->failed ? a->error : NULL;
+const char *cserve_arena_error(const CSERVE_ARENA *arena) {
+  return arena->failed ? arena->error : NULL;
 }

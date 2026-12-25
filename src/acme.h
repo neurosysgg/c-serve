@@ -8,17 +8,17 @@
  * certificates with the rest (acme_client.c): JWS signed ES256 with a
  * P-256 key, the CSR, and the server's objects read into structs. */
 
-/* 1 when token (n bytes) can be an HTTP-01 token: base64url's alphabet
+/* 1 when token (len bytes) can be an HTTP-01 token: base64url's alphabet
  * only (RFC 8555 8.3), 1 to 128 bytes -- so it's a file name with no
  * '/' and no dot, and nothing else of a request reaches the disk;
  * else 0 */
-int cserve_acme_token_ok(const char *token, size_t n);
+int cserve_acme_token_ok(const char *token, size_t len);
 
 /* --- the client's pieces (acme_client.c) --- */
 
-/* in (n bytes) as base64url without padding into out (NUL-terminated):
+/* in (len bytes) as base64url without padding into out (NUL-terminated):
  * its length, or -1 when it doesn't fit in cap */
-long cserve_b64url(const unsigned char *in, size_t n, char *out, size_t cap);
+long cserve_b64url(const unsigned char *in, size_t len, char *out, size_t cap);
 
 /* A P-256 key, held by PSA for signing, with its public half as a JWK
  * (RFC 7517: crv, kty, x, y -- in that order, which is RFC 7638's for the
@@ -30,25 +30,25 @@ typedef struct {
   char pem[512]; /* the private key as PEM, for writing it out */
 } CSERVE_ACME_KEY;
 
-/* a new key into k: 0, or -1 with why in err */
-int cserve_acme_key_new(CSERVE_ACME_KEY *k, char *err, size_t err_cap);
-/* the key in path (PEM: one cserve_acme_key_new() wrote) into k: 0, or -1
+/* a new key into key: 0, or -1 with why in err */
+int cserve_acme_key_new(CSERVE_ACME_KEY *key, char *err, size_t err_cap);
+/* the key in path (PEM: one cserve_acme_key_new() wrote) into key: 0, or -1
  * with why in err (not P-256 is a refusal too) */
-int cserve_acme_key_load(CSERVE_ACME_KEY *k, const char *path, char *err,
+int cserve_acme_key_load(CSERVE_ACME_KEY *key, const char *path, char *err,
                          size_t err_cap);
-void cserve_acme_key_free(CSERVE_ACME_KEY *k);
+void cserve_acme_key_free(CSERVE_ACME_KEY *key);
 
 /* A JWS in flattened JSON (RFC 7515 7.2.2, as RFC 8555 6.2 wants it):
  * protected {"alg":"ES256", then "jwk" (kid NULL) or "kid", "nonce",
  * "url"}, payload as given ("" for a POST-as-GET), the signature r||s.
  * malloc'd, or NULL with why in err. */
-char *cserve_acme_jws(const CSERVE_ACME_KEY *k, const char *kid,
+char *cserve_acme_jws(const CSERVE_ACME_KEY *key, const char *kid,
                       const char *nonce, const char *url, const char *payload,
                       char *err, size_t err_cap);
 
-/* a CSR for name signed by k, as base64url DER (finalize's "csr") into
+/* a CSR for name signed by key, as base64url DER (finalize's "csr") into
  * out: 0, or -1 with why in err */
-int cserve_acme_csr(const CSERVE_ACME_KEY *k, const char *name, char *out,
+int cserve_acme_csr(const CSERVE_ACME_KEY *key, const char *name, char *out,
                     size_t cap, char *err, size_t err_cap);
 
 /* The server's objects, read from its JSON: every field copied, every
@@ -83,14 +83,14 @@ typedef struct {
   char detail[256];
 } CSERVE_ACME_PROBLEM;
 
-int cserve_acme_directory(const char *json, CSERVE_ACME_DIRECTORY *d, char *err,
-                          size_t err_cap);
-int cserve_acme_order(const char *json, CSERVE_ACME_ORDER *o, char *err,
+int cserve_acme_directory(const char *json, CSERVE_ACME_DIRECTORY *directory,
+                          char *err, size_t err_cap);
+int cserve_acme_order(const char *json, CSERVE_ACME_ORDER *order, char *err,
                       size_t err_cap);
 /* an authorization with an http-01 challenge (one without: refused) */
-int cserve_acme_authz(const char *json, CSERVE_ACME_AUTHZ *a, char *err,
+int cserve_acme_authz(const char *json, CSERVE_ACME_AUTHZ *authz, char *err,
                       size_t err_cap);
 /* a problem document (RFC 7807); a body that isn't one leaves both "" */
-void cserve_acme_problem(const char *json, CSERVE_ACME_PROBLEM *p);
+void cserve_acme_problem(const char *json, CSERVE_ACME_PROBLEM *problem);
 
 #endif

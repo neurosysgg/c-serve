@@ -60,25 +60,26 @@ typedef struct {
 /* tag's index in langs (exactly: "DE" isn't "de"), or -1 */
 int cserve_language_of(const CSERVE_LANGUAGES *langs, const char *tag);
 
-/* whether each of texts (n of them) has words, none blank, for each of
+/* whether each of texts (ntexts of them) has words, none blank, for each of
  * nlangs languages: 0, or -1 with the first that hasn't in err (an app's
  * init() asks it of its catalog) */
-int cserve_texts_complete(const CSERVE_TEXT *const *texts, int n, int nlangs,
-                          char *err, size_t err_cap);
+int cserve_texts_complete(const CSERVE_TEXT *const *texts, int ntexts,
+                          int nlangs, char *err, size_t err_cap);
 
-/* s in every language (copied) */
-const CSERVE_TR *cserve_verbatim(CSERVE_ARENA *a, const char *s);
+/* text in every language (copied) */
+const CSERVE_TR *cserve_verbatim(CSERVE_ARENA *arena, const char *text);
 /* the parts, glue between each (NULL-terminated; the macro adds it) */
-const CSERVE_TR *cserve_joined_(CSERVE_ARENA *a, const char *glue, ...);
+const CSERVE_TR *cserve_joined_(CSERVE_ARENA *arena, const char *glue, ...);
 #define cserve_joined(a, glue, ...) cserve_joined_(a, glue, __VA_ARGS__, NULL)
 /* entry with its placeholders bound: name, value, ... (values copied;
  * NULL-terminated, the macro adds it) */
-const CSERVE_TR *cserve_phrase_(CSERVE_ARENA *a, const CSERVE_TEXT *entry, ...);
+const CSERVE_TR *cserve_phrase_(CSERVE_ARENA *arena, const CSERVE_TEXT *entry,
+                                ...);
 #define cserve_phrase(a, entry, ...) cserve_phrase_(a, entry, __VA_ARGS__, NULL)
 
-/* t in language lang: its words (in a, or the entry's own), or "" with
- * why failed into a -- no language in scope (lang < 0), none written for
+/* tr in language lang: its words (in arena, or the entry's own), or "" with
+ * why failed into arena -- no language in scope (lang < 0), none written for
  * it, a phrase that doesn't fit its values */
-const char *cserve_tr_in(CSERVE_ARENA *a, const CSERVE_TR *t, int lang);
+const char *cserve_tr_in(CSERVE_ARENA *arena, const CSERVE_TR *tr, int lang);
 
 #endif

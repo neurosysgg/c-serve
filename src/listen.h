@@ -14,9 +14,10 @@
 
 typedef struct CSERVE_LISTEN CSERVE_LISTEN;
 
-/* the handler: c (close it with cserve_conn_close()), the peer's address
+/* the handler: conn (close it with cserve_conn_close()), the peer's address
  * as text ("127.0.0.1:50412", "[::1]:50412"), the listener's ud */
-typedef void (*CSERVE_LISTEN_FN)(CSERVE_CONN *c, const char *peer, void *ud);
+typedef void (*CSERVE_LISTEN_FN)(CSERVE_CONN *conn, const char *peer,
+                                 void *ctx);
 
 struct CSERVE_LISTEN {
   /* set by the caller (new() fills the defaults) */
@@ -39,20 +40,20 @@ int cserve_listen_socket(const char *host, int port, int *bound, char *err,
 /* an accepted peer's address as text ("127.0.0.1:50412",
  * "[::1]:50412") */
 struct sockaddr_storage;
-void cserve_listen_peer(const struct sockaddr_storage *sa, char *out,
+void cserve_listen_peer(const struct sockaddr_storage *addr, char *out,
                         size_t cap);
 
 /* a socket listening on host ("127.0.0.1", "::", "localhost") and port,
  * or NULL with why in err */
 CSERVE_LISTEN *cserve_listen_new(const char *host, int port,
-                                 CSERVE_LISTEN_FN handler, void *ud, char *err,
+                                 CSERVE_LISTEN_FN handler, void *ctx, char *err,
                                  size_t err_cap);
-void cserve_listen_free(CSERVE_LISTEN *l);
+void cserve_listen_free(CSERVE_LISTEN *listener);
 
-/* serves ls[0..n) until stop_fd is readable (or poll fails): 0, or -1
- * with why in err. Connections still running are left to finish. */
-int cserve_listen_serve(CSERVE_LISTEN *const *ls, int n, int stop_fd, char *err,
-                        size_t err_cap);
+/* serves listeners[0..nlisteners) until stop_fd is readable (or poll fails): 0,
+ * or -1 with why in err. Connections still running are left to finish. */
+int cserve_listen_serve(CSERVE_LISTEN *const *listeners, int nlisteners,
+                        int stop_fd, char *err, size_t err_cap);
 
 /* connections running now, over every listener */
 int cserve_listen_active(void);

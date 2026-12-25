@@ -13,10 +13,10 @@ typedef enum {
 
 /* line: one line, without its newline */
 typedef void (*CSERVE_LOG_FN)(CSERVE_LOG_LEVEL level, const char *line,
-                              void *ud);
+                              void *ctx);
 
 /* fn (NULL: the default) gets every line from now on */
-void cserve_log_set(CSERVE_LOG_FN fn, void *ud);
+void cserve_log_set(CSERVE_LOG_FN fn, void *ctx);
 
 void cserve_logf(CSERVE_LOG_LEVEL level, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));

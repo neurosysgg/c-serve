@@ -142,4 +142,6 @@ The tests' PKI in `tests/data/pki/` is a throwaway CA with a localhost certifica
 `tests/data/names/` is another for the names server (its `make.sh` makes them anew); their keys
 protect nothing.
 
+`NAMES.md` says in plain words what the short names in the code are.
+
 MIT licensed.

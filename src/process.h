@@ -23,13 +23,13 @@ typedef struct {
   int in, out; /* our ends (in: -1 without in_pipe); close-on-exec */
 } CSERVE_PROC;
 
-/* starts s: 0, or -1 with errno (the child's when it couldn't exec or
- * enter cwd: nothing to reap then) and *p all -1 */
-int cserve_spawn(const CSERVE_SPAWN *s, CSERVE_PROC *p);
+/* starts spawn: 0, or -1 with errno (the child's when it couldn't exec or
+ * enter cwd: nothing to reap then) and *proc all -1 */
+int cserve_spawn(const CSERVE_SPAWN *spawn, CSERVE_PROC *proc);
 
-/* closes p's pipes, then waits for it at most timeout_ms (< 0: however
+/* closes proc's pipes, then waits for it at most timeout_ms (< 0: however
  * long) before a SIGKILL to its group, then for that. Its exit status,
  * 128 + the signal that ended it, or -1 if there's nothing to wait for */
-int cserve_spawn_wait(CSERVE_PROC *p, int timeout_ms);
+int cserve_spawn_wait(CSERVE_PROC *proc, int timeout_ms);
 
 #endif

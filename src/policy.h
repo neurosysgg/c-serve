@@ -21,11 +21,11 @@ typedef struct {
                                                                           *font;
 } CSERVE_SECURITY;
 
-/* p's header lines, each ending in CRLF, into out (cap bytes): HSTS, the
+/* policy's header lines, each ending in CRLF, into out (cap bytes): HSTS, the
  * CSP, Referrer-Policy, X-Content-Type-Options, Permissions-Policy,
  * COOP, CORP -- phpanta's values, in its order. 0, or -1 with why in err
  * (a source that isn't one word, or out too small). */
-int cserve_security_headers(const CSERVE_SECURITY *p, char *out, size_t cap,
-                            char *err, size_t err_cap);
+int cserve_security_headers(const CSERVE_SECURITY *policy, char *out,
+                            size_t cap, char *err, size_t err_cap);
 
 #endif

@@ -2,100 +2,120 @@
 
 #include <stdlib.h>
 
-int cserve_heap_init(CSERVE_HEAP *h, int cap) {
-  h->n = 0;
-  h->cap = cap > 0 ? cap : 1;
-  h->v = calloc((size_t)h->cap, sizeof *h->v);
-  return h->v ? 0 : -1;
+int cserve_heap_init(CSERVE_HEAP *heap, int cap) {
+  heap->n = 0;
+  heap->cap = cap > 0 ? cap : 1;
+  heap->v = calloc((size_t)heap->cap, sizeof *heap->v);
+
+  return heap->v ? 0 : -1;
 }
 
-void cserve_heap_free(CSERVE_HEAP *h) {
-  for (int i = 0; i < h->n; i++) {
-    h->v[i]->index = -1;
+void cserve_heap_free(CSERVE_HEAP *heap) {
+  for (int i = 0; i < heap->n; i++) {
+    heap->v[i]->index = -1;
   }
-  free(h->v);
-  h->v = NULL;
-  h->n = h->cap = 0;
+
+  free(heap->v);
+  heap->v = NULL;
+  heap->n = heap->cap = 0;
 }
 
-static void place(CSERVE_HEAP *h, int i, CSERVE_HEAP_NODE *node) {
-  h->v[i] = node;
+static void place(CSERVE_HEAP *heap, int i, CSERVE_HEAP_NODE *node) {
+  heap->v[i] = node;
   node->index = i;
 }
 
 /* node, at i, moved up while it's due before its parent */
-static void up(CSERVE_HEAP *h, int i) {
-  CSERVE_HEAP_NODE *node = h->v[i];
+static void up(CSERVE_HEAP *heap, int i) {
+  CSERVE_HEAP_NODE *node = heap->v[i];
   while (i > 0) {
     int parent = (i - 1) / 2;
-    if (h->v[parent]->at <= node->at) {
+    if (heap->v[parent]->at <= node->at) {
       break;
     }
-    place(h, i, h->v[parent]);
+
+    place(heap, i, heap->v[parent]);
     i = parent;
   }
-  place(h, i, node);
+
+  place(heap, i, node);
 }
 
 /* node, at i, moved down while a child is due before it */
-static void down(CSERVE_HEAP *h, int i) {
-  CSERVE_HEAP_NODE *node = h->v[i];
+static void down(CSERVE_HEAP *heap, int i) {
+  CSERVE_HEAP_NODE *node = heap->v[i];
   for (;;) {
     int child = 2 * i + 1;
-    if (child >= h->n) {
+    if (child >= heap->n) {
       break;
     }
-    if (child + 1 < h->n && h->v[child + 1]->at < h->v[child]->at) {
+
+    if (child + 1 < heap->n && heap->v[child + 1]->at < heap->v[child]->at) {
       child++;
     }
-    if (node->at <= h->v[child]->at) {
+
+    if (node->at <= heap->v[child]->at) {
       break;
     }
-    place(h, i, h->v[child]);
+
+    place(heap, i, heap->v[child]);
     i = child;
   }
-  place(h, i, node);
+
+  place(heap, i, node);
 }
 
-int cserve_heap_set(CSERVE_HEAP *h, CSERVE_HEAP_NODE *node, long at) {
+int cserve_heap_set(CSERVE_HEAP *heap, CSERVE_HEAP_NODE *node, long at) {
   if (node->index < 0) {
-    if (h->n == h->cap) {
+    if (heap->n == heap->cap) {
       return -1;
     }
+
     node->at = at;
-    place(h, h->n++, node);
-    up(h, node->index);
+    place(heap, heap->n++, node);
+    up(heap, node->index);
+
     return 0;
   }
+
   long was = node->at;
   node->at = at;
+
   if (at < was) {
-    up(h, node->index);
-  } else {
-    down(h, node->index);
+    up(heap, node->index);
   }
+
+  else {
+    down(heap, node->index);
+  }
+
   return 0;
 }
 
-void cserve_heap_remove(CSERVE_HEAP *h, CSERVE_HEAP_NODE *node) {
+void cserve_heap_remove(CSERVE_HEAP *heap, CSERVE_HEAP_NODE *node) {
   int i = node->index;
-  if (i < 0 || i >= h->n || h->v[i] != node) {
+  if (i < 0 || i >= heap->n || heap->v[i] != node) {
     return;
   }
+
   node->index = -1;
-  CSERVE_HEAP_NODE *last = h->v[--h->n];
-  if (i == h->n) {
+  CSERVE_HEAP_NODE *last = heap->v[--heap->n];
+
+  if (i == heap->n) {
     return;
   }
+
   /* the last one takes its place, and goes whichever way it must */
-  place(h, i, last);
-  if (i > 0 && h->v[(i - 1) / 2]->at > last->at) {
-    up(h, i);
-  } else {
-    down(h, i);
+  place(heap, i, last);
+  if (i > 0 && heap->v[(i - 1) / 2]->at > last->at) {
+    up(heap, i);
+  }
+
+  else {
+    down(heap, i);
   }
 }
 
-CSERVE_HEAP_NODE *cserve_heap_min(const CSERVE_HEAP *h) {
-  return h->n > 0 ? h->v[0] : NULL;
+CSERVE_HEAP_NODE *cserve_heap_min(const CSERVE_HEAP *heap) {
+  return heap->n > 0 ? heap->v[0] : NULL;
 }

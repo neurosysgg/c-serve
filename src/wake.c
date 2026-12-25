@@ -20,67 +20,79 @@ struct CSERVE_WAKE {
 };
 
 CSERVE_WAKE *cserve_wake_new(size_t cap, char *err, size_t err_cap) {
-  CSERVE_WAKE *w = calloc(1, sizeof *w);
-  if (w) {
-    w->ring = calloc(cap ? cap : 1, sizeof *w->ring);
-    w->cap = cap ? cap : 1;
-    w->fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  CSERVE_WAKE *wake = calloc(1, sizeof *wake);
+  if (wake) {
+    wake->ring = calloc(cap ? cap : 1, sizeof *wake->ring);
+    wake->cap = cap ? cap : 1;
+    wake->fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   }
-  if (!w || !w->ring || w->fd < 0) {
+
+  if (!wake || !wake->ring || wake->fd < 0) {
     snprintf(err, err_cap, "%s",
-             w && w->ring ? strerror(errno) : "out of memory");
-    cserve_wake_free(w);
+             wake && wake->ring ? strerror(errno) : "out of memory");
+    cserve_wake_free(wake);
     return NULL;
   }
-  pthread_mutex_init(&w->lock, NULL);
-  return w;
+
+  pthread_mutex_init(&wake->lock, NULL);
+  return wake;
 }
 
-void cserve_wake_free(CSERVE_WAKE *w) {
-  if (!w) {
+void cserve_wake_free(CSERVE_WAKE *wake) {
+  if (!wake) {
     return;
   }
-  if (w->fd >= 0) {
-    close(w->fd);
-    pthread_mutex_destroy(&w->lock);
+
+  if (wake->fd >= 0) {
+    close(wake->fd);
+    pthread_mutex_destroy(&wake->lock);
   }
-  free(w->ring);
-  free(w);
+
+  free(wake->ring);
+  free(wake);
 }
 
-int cserve_wake_fd(const CSERVE_WAKE *w) { return w->fd; }
+int cserve_wake_fd(const CSERVE_WAKE *wake) { return wake->fd; }
 
-void cserve_wake_post(CSERVE_WAKE *w, uint64_t tag) {
-  pthread_mutex_lock(&w->lock);
-  int first = w->n == 0 && !w->overflowed;
-  if (w->n == w->cap) {
-    w->overflowed = 1;
-  } else {
-    w->ring[(w->head + w->n) % w->cap] = tag;
-    w->n++;
+void cserve_wake_post(CSERVE_WAKE *wake, uint64_t tag) {
+  pthread_mutex_lock(&wake->lock);
+  int first = wake->n == 0 && !wake->overflowed;
+
+  if (wake->n == wake->cap) {
+    wake->overflowed = 1;
   }
-  pthread_mutex_unlock(&w->lock);
+
+  else {
+    wake->ring[(wake->head + wake->n) % wake->cap] = tag;
+    wake->n++;
+  }
+
+  pthread_mutex_unlock(&wake->lock);
   if (first) {
     uint64_t one = 1;
-    (void)!write(w->fd, &one, sizeof one);
+    (void)!write(wake->fd, &one, sizeof one);
   }
 }
 
-size_t cserve_wake_take(CSERVE_WAKE *w, uint64_t *out, size_t cap,
+size_t cserve_wake_take(CSERVE_WAKE *wake, uint64_t *out, size_t cap,
                         int *overflowed) {
-  pthread_mutex_lock(&w->lock);
-  size_t k = 0;
-  while (k < cap && w->n > 0) {
-    out[k++] = w->ring[w->head];
-    w->head = (w->head + 1) % w->cap;
-    w->n--;
+  pthread_mutex_lock(&wake->lock);
+  size_t taken = 0;
+
+  while (taken < cap && wake->n > 0) {
+    out[taken++] = wake->ring[wake->head];
+    wake->head = (wake->head + 1) % wake->cap;
+    wake->n--;
   }
-  *overflowed = w->overflowed;
-  w->overflowed = 0;
-  if (w->n == 0) {
-    uint64_t v;
-    (void)!read(w->fd, &v, sizeof v);
+
+  *overflowed = wake->overflowed;
+  wake->overflowed = 0;
+
+  if (wake->n == 0) {
+    uint64_t count;
+    (void)!read(wake->fd, &count, sizeof count);
   }
-  pthread_mutex_unlock(&w->lock);
-  return k;
+
+  pthread_mutex_unlock(&wake->lock);
+  return taken;
 }

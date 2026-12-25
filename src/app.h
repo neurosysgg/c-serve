@@ -46,18 +46,18 @@ typedef struct CSERVE_APP {
   /* a request no route of any app fits, when there's no front (--cgi)
    * to hand it to: the first app's with one answers it; NULL: the host's
    * plain 404 */
-  void (*not_found)(const CSERVE_HTTPD_REQ *r, const char *body,
-                    CSERVE_HTTPD_REPLY *rep);
+  void (*not_found)(const CSERVE_HTTPD_REQ *req, const char *body,
+                    CSERVE_HTTPD_REPLY *reply);
   /* a request one of its routes' patterns fits but none of their methods
    * does: allow is those methods (CSERVE_GET | ...; cserve_route_allow_
    * text() spells them), and the app answers -- its own 405, an OPTIONS's
    * 204. NULL: the router's plain 405 with Allow */
-  void (*refuse)(const CSERVE_HTTPD_REQ *r, const char *body, unsigned allow,
-                 CSERVE_HTTPD_REPLY *rep);
+  void (*refuse)(const CSERVE_HTTPD_REQ *req, const char *body, unsigned allow,
+                 CSERVE_HTTPD_REPLY *reply);
 } CSERVE_APP;
 
-#define CSERVE_APP_HEADER(n)                                                   \
-  .abi = CSERVE_APP_ABI, .size = sizeof(CSERVE_APP), .name = (n)
+#define CSERVE_APP_HEADER(app_name)                                            \
+  .abi = CSERVE_APP_ABI, .size = sizeof(CSERVE_APP), .name = (app_name)
 
 /* app's slot, or NULL when it's past what app was built with (slots are
  * appended whole: one that starts inside size is all there) */

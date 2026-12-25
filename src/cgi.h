@@ -22,29 +22,29 @@ typedef struct {
   int idle_ms;             /* quiet on its body; 0: 120 s (a long push) */
 } CSERVE_CGI;
 
-/* the CGI's environment for r: a few of ours (HOME, PATH, the locale, the
+/* the CGI's environment for req: a few of ours (HOME, PATH, the locale, the
  * XDG directories, PHPRC), the request's variables, its headers as HTTP_*
- * (repeats joined; '_' names, Proxy and the CONTENT_ two dropped), c->env,
+ * (repeats joined; '_' names, Proxy and the CONTENT_ two dropped), config->env,
  * then extra ("K=V", NULL-terminated; NULL: none): malloc'd strings in a
  * NULL-terminated array (cserve_cgi_env_free()), or NULL */
-char **cserve_cgi_env(const CSERVE_CGI *c, const CSERVE_HTTPD_REQ *r,
+char **cserve_cgi_env(const CSERVE_CGI *config, const CSERVE_HTTPD_REQ *req,
                       const char *const *extra);
 void cserve_cgi_env_free(char **env);
 
 /* a CGI reply's head in buf[0, len): 0 while it isn't whole yet; its
- * length (the body starts there) with rep's status and headers set and
+ * length (the body starts there) with reply's status and headers set and
  * its Content-Type in type; -1 when it's broken (why in err). Status:
  * (or Location: alone, a 302) sets the status, else 200; hop-by-hop
  * headers and Content-Length are dropped (the body is streamed). */
-long cserve_cgi_head(const char *buf, size_t len, CSERVE_HTTPD_REPLY *rep,
+long cserve_cgi_head(const char *buf, size_t len, CSERVE_HTTPD_REPLY *reply,
                      char *type, size_t type_cap, char *err, size_t err_cap);
 
-/* c's program run for r (body: its body, extra as for cserve_cgi_env()):
- * rep filled, its body streamed from the program -- or an error page:
+/* config's program run for req (body: its body, extra as for cserve_cgi_env()):
+ * reply filled, its body streamed from the program -- or an error page:
  * 502 when it can't be started or says nothing that's a reply, 504 when
  * its head doesn't come within head_ms (it's killed) */
-void cserve_cgi(const CSERVE_CGI *c, const CSERVE_HTTPD_REQ *r,
+void cserve_cgi(const CSERVE_CGI *config, const CSERVE_HTTPD_REQ *req,
                 const char *body, const char *const *extra,
-                CSERVE_HTTPD_REPLY *rep);
+                CSERVE_HTTPD_REPLY *reply);
 
 #endif

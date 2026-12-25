@@ -38,12 +38,12 @@ typedef struct {
   unsigned char b[16];
 } CSERVE_RELAY_ADDR;
 
-/* text ("10.66.0.1", "fd00::1"; no brackets, no port) into *a: 0, or -1
+/* text ("10.66.0.1", "fd00::1"; no brackets, no port) into *relay: 0, or -1
  * with why in err */
-int cserve_relay_addr(const char *text, CSERVE_RELAY_ADDR *a, char *err,
+int cserve_relay_addr(const char *text, CSERVE_RELAY_ADDR *relay, char *err,
                       size_t err_cap);
-/* whether sa is that very address, whatever its port */
-int cserve_relay_is(const CSERVE_RELAY_ADDR *a,
-                    const struct sockaddr_storage *sa);
+/* whether addr is that very address, whatever its port */
+int cserve_relay_is(const CSERVE_RELAY_ADDR *relay,
+                    const struct sockaddr_storage *addr);
 
 #endif

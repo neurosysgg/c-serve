@@ -16,10 +16,10 @@
  * its own after. A HEAD is told what its GET would be, and reads nothing.
  * A Range is a GET's alone (Request::range()). */
 
-/* path answered into rep: 0, or -1 when it can't be opened or isn't a
- * regular file (rep untouched: the caller's 404) or its headers won't
- * fit (rep a 500) */
-int cserve_file_reply(const CSERVE_HTTPD_REQ *r, const char *path,
-                      const char *type, CSERVE_HTTPD_REPLY *rep);
+/* path answered into reply: 0, or -1 when it can't be opened or isn't a
+ * regular file (reply untouched: the caller's 404) or its headers won't
+ * fit (reply a 500) */
+int cserve_file_reply(const CSERVE_HTTPD_REQ *req, const char *path,
+                      const char *type, CSERVE_HTTPD_REPLY *reply);
 
 #endif

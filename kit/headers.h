@@ -28,31 +28,32 @@ typedef enum {
 } CSERVE_HEADER;
 
 /* "Content-Language" */
-const char *cserve_header_name(CSERVE_HEADER h);
+const char *cserve_header_name(CSERVE_HEADER header);
 
-/* "h: value" appended to rep->headers: 0, or -1 when value holds a CR,
+/* "header: value" appended to reply->headers: 0, or -1 when value holds a CR,
  * an LF or a NUL (a header it would end and another it would start) or
  * the headers would outgrow their buffer -- the reply is a 500 then */
-int cserve_header(CSERVE_HTTPD_REPLY *rep, CSERVE_HEADER h, const char *value);
-/* whether rep has an h already (any case) */
-int cserve_header_has(const CSERVE_HTTPD_REPLY *rep, CSERVE_HEADER h);
+int cserve_header(CSERVE_HTTPD_REPLY *reply, CSERVE_HEADER header,
+                  const char *value);
+/* whether reply has such a header already (any case) */
+int cserve_header_has(const CSERVE_HTTPD_REPLY *reply, CSERVE_HEADER header);
 
 typedef enum {
   CSERVE_CACHE_NO_CACHE, /* keep it, but ask each time: no-cache */
   CSERVE_CACHE_NO_STORE, /* never keep it: no-store, private */
 } CSERVE_CACHE;
 
-const char *cserve_cache_value(CSERVE_CACHE c);
+const char *cserve_cache_value(CSERVE_CACHE cache);
 
-/* WWW-Authenticate: Basic realm="realm" on rep (BasicChallenge): 0, or
+/* WWW-Authenticate: Basic realm="realm" on reply (BasicChallenge): 0, or
  * -1 when realm is empty or holds what qdtext doesn't -- a '"', a '\\',
  * a control, a byte past ASCII -- or the headers would outgrow their
  * buffer. A realm carrying a request's text has it through
  * cserve_rawurlencode() first. */
-int cserve_basic_challenge(CSERVE_HTTPD_REPLY *rep, const char *realm);
+int cserve_basic_challenge(CSERVE_HTTPD_REPLY *reply, const char *realm);
 
-/* s as rawurlencode() writes it (RFC 3986's unreserved kept, every other
+/* text as rawurlencode() writes it (RFC 3986's unreserved kept, every other
  * byte %XX, upper-case) into out: 0, or -1 when it won't fit in cap */
-int cserve_rawurlencode(const char *s, char *out, size_t cap);
+int cserve_rawurlencode(const char *text, char *out, size_t cap);
 
 #endif

@@ -32,15 +32,15 @@ typedef struct {
 #define CSERVE_PASSKEY_AT 0x40 /* attested credential data follows */
 #define CSERVE_PASSKEY_ED 0x80 /* extensions follow */
 
-/* clientDataJSON (n bytes, as sent) read: type is "webauthn.create" or
+/* clientDataJSON (len bytes, as sent) read: type is "webauthn.create" or
  * "webauthn.get", challenge the base64url text the server minted */
-int cserve_passkey_client_data(const unsigned char *json, size_t n,
+int cserve_passkey_client_data(const unsigned char *json, size_t len,
                                const char *type, const char *challenge,
                                const char *origin, char *err, size_t err_cap);
 
-/* authenticator data (n bytes) read: rpIdHash, the flags (want: those
+/* authenticator data (len bytes) read: rpIdHash, the flags (want: those
  * that must be set), the count into *count */
-int cserve_passkey_auth_data(const unsigned char *ad, size_t n,
+int cserve_passkey_auth_data(const unsigned char *auth_data, size_t len,
                              const char *rp_id, unsigned want, uint32_t *count,
                              char *err, size_t err_cap);
 
@@ -48,24 +48,27 @@ int cserve_passkey_auth_data(const unsigned char *ad, size_t n,
  * P-256 public key) and the credential id as posted. *count: the
  * authenticator's count now, to keep */
 int cserve_passkey_register(const CSERVE_PASSKEY_RP *rp, const char *challenge,
-                            const unsigned char *client_data, size_t cd_n,
-                            const unsigned char *auth_data, size_t ad_n,
-                            const unsigned char *spki, size_t spki_n,
-                            const unsigned char *cred_id, size_t id_n,
-                            uint32_t *count, char *err, size_t err_cap);
+                            const unsigned char *client_data,
+                            size_t client_data_len,
+                            const unsigned char *auth_data,
+                            size_t auth_data_len, const unsigned char *spki,
+                            size_t spki_len, const unsigned char *cred_id,
+                            size_t cred_id_len, uint32_t *count, char *err,
+                            size_t err_cap);
 
 /* an assertion: the client data, the authenticator data, the signature
  * (DER, as the browser gives it), the stored SPKI and count. *count: the
  * new one, to keep */
 int cserve_passkey_assert(const CSERVE_PASSKEY_RP *rp, const char *challenge,
-                          const unsigned char *client_data, size_t cd_n,
-                          const unsigned char *auth_data, size_t ad_n,
-                          const unsigned char *sig, size_t sig_n,
-                          const unsigned char *spki, size_t spki_n,
+                          const unsigned char *client_data,
+                          size_t client_data_len,
+                          const unsigned char *auth_data, size_t auth_data_len,
+                          const unsigned char *sig, size_t sig_len,
+                          const unsigned char *spki, size_t spki_len,
                           uint32_t stored, uint32_t *count, char *err,
                           size_t err_cap);
 
-/* 1 when spki (n bytes) is a P-256 public key in SPKI DER, else 0 */
-int cserve_passkey_spki_ok(const unsigned char *spki, size_t n);
+/* 1 when spki (len bytes) is a P-256 public key in SPKI DER, else 0 */
+int cserve_passkey_spki_ok(const unsigned char *spki, size_t len);
 
 #endif

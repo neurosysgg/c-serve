@@ -17,16 +17,16 @@ typedef struct CSERVE_TLS CSERVE_TLS;
 CSERVE_TLS *cserve_tls_open(int fd, const char *host, long deadline, char *err,
                             size_t err_cap);
 /* all of buf: 0, or -1 with why in err */
-int cserve_tls_write(CSERVE_TLS *t, const char *buf, size_t n, long deadline,
-                     char *err, size_t err_cap);
-/* up to n bytes: how many, 0 at the end, -1 with why in err */
-ssize_t cserve_tls_read(CSERVE_TLS *t, char *buf, size_t n, long deadline,
+int cserve_tls_write(CSERVE_TLS *tls, const char *buf, size_t len,
+                     long deadline, char *err, size_t err_cap);
+/* up to cap bytes: how many, 0 at the end, -1 with why in err */
+ssize_t cserve_tls_read(CSERVE_TLS *tls, char *buf, size_t cap, long deadline,
                         char *err, size_t err_cap);
 /* bytes decrypted and waiting: a read gets them without the socket being
  * readable */
-size_t cserve_tls_pending(const CSERVE_TLS *t);
+size_t cserve_tls_pending(const CSERVE_TLS *tls);
 /* a close_notify when it can go at once, then freed (not the fd) */
-void cserve_tls_close(CSERVE_TLS *t);
+void cserve_tls_close(CSERVE_TLS *tls);
 
 /* The server side (listen.h's servers): a certificate chain and its key
  * (PEM files), and optionally the CA a client must present a certificate
@@ -38,7 +38,7 @@ typedef struct CSERVE_TLS_SERVER CSERVE_TLS_SERVER;
 CSERVE_TLS_SERVER *cserve_tls_server_new(const char *cert, const char *key,
                                          const char *client_ca, char *err,
                                          size_t err_cap);
-void cserve_tls_server_free(CSERVE_TLS_SERVER *s);
+void cserve_tls_server_free(CSERVE_TLS_SERVER *server);
 
 /* The crypto's one lock. mbedtls is built here without
  * MBEDTLS_THREADING_C, so PSA's key slots and its RNG are guarded by
@@ -72,10 +72,10 @@ int cserve_crypto_start(void);
 
 /* told of each name whose pair didn't load, why, and whether the one it
  * had before is served on (kept: a reload's alone). NULL: nobody is */
-typedef void CSERVE_TLS_BAD_NAME(void *ud, const char *why, int kept);
+typedef void CSERVE_TLS_BAD_NAME(void *ctx, const char *why, int kept);
 
 CSERVE_TLS_SERVER *cserve_tls_names_new(const char *dir,
-                                        CSERVE_TLS_BAD_NAME *bad, void *ud,
+                                        CSERVE_TLS_BAD_NAME *bad, void *ctx,
                                         char *err, size_t err_cap);
 /* the names' directory read again (a certificate renewed): the new set
  * from the next handshake on, while every connection begun under the
@@ -84,20 +84,21 @@ CSERVE_TLS_SERVER *cserve_tls_names_new(const char *dir,
  * is gone goes. 0, or -1 with why in err and the old set in place (as
  * cserve_tls_names_new() fails). Only for a server made by
  * cserve_tls_names_new(), and from one thread at a time. */
-int cserve_tls_names_reload(CSERVE_TLS_SERVER *s, CSERVE_TLS_BAD_NAME *bad,
-                            void *ud, char *err, size_t err_cap);
+int cserve_tls_names_reload(CSERVE_TLS_SERVER *server, CSERVE_TLS_BAD_NAME *bad,
+                            void *ctx, char *err, size_t err_cap);
 /* how many names the set has now (0 for a one-certificate server) */
-int cserve_tls_names_count(CSERVE_TLS_SERVER *s);
-/* 1 when host (n bytes, any case) is one of the set's names now, else
+int cserve_tls_names_count(CSERVE_TLS_SERVER *server);
+/* 1 when host (len bytes, any case) is one of the set's names now, else
  * 0. Any thread. */
-int cserve_tls_names_has(CSERVE_TLS_SERVER *s, const char *host, size_t n);
-/* 1 when name (n bytes) is a lowercase DNS name: labels of [a-z0-9-],
+int cserve_tls_names_has(CSERVE_TLS_SERVER *server, const char *host,
+                         size_t len);
+/* 1 when name (len bytes) is a lowercase DNS name: labels of [a-z0-9-],
  * 1-63 bytes each, no hyphen at either end, 253 bytes at most, no
  * trailing dot; else 0 */
-int cserve_tls_name_ok(const char *name, size_t n);
+int cserve_tls_name_ok(const char *name, size_t len);
 /* the handshake done as the server on an accepted fd, or NULL with why in
  * err */
-CSERVE_TLS *cserve_tls_accept(int fd, CSERVE_TLS_SERVER *s, long deadline,
+CSERVE_TLS *cserve_tls_accept(int fd, CSERVE_TLS_SERVER *server, long deadline,
                               char *err, size_t err_cap);
 
 /* The server side without waiting, for a loop (loop.h) that owns the
@@ -109,18 +110,18 @@ CSERVE_TLS *cserve_tls_accept(int fd, CSERVE_TLS_SERVER *s, long deadline,
 
 /* the server's side on an accepted, non-blocking fd, its handshake not
  * begun, or NULL with why in err */
-CSERVE_TLS *cserve_tls_server_start(int fd, CSERVE_TLS_SERVER *s, char *err,
-                                    size_t err_cap);
+CSERVE_TLS *cserve_tls_server_start(int fd, CSERVE_TLS_SERVER *server,
+                                    char *err, size_t err_cap);
 /* the handshake moved on: 0 once it's done, a WANT, or -1 with why in
  * err */
-int cserve_tls_step(CSERVE_TLS *t, char *err, size_t err_cap);
-/* up to n bytes: how many, 0 at the end, a WANT, or -1 with why in err */
-long cserve_tls_recv(CSERVE_TLS *t, char *buf, size_t n, char *err,
+int cserve_tls_step(CSERVE_TLS *tls, char *err, size_t err_cap);
+/* up to cap bytes: how many, 0 at the end, a WANT, or -1 with why in err */
+long cserve_tls_recv(CSERVE_TLS *tls, char *buf, size_t cap, char *err,
                      size_t err_cap);
 /* some of buf sent: how many (> 0), a WANT, or -1 with why in err. After
  * a WANT the next call must offer the same bytes again (mbedtls has
  * taken some of them into a record already) */
-long cserve_tls_send(CSERVE_TLS *t, const char *buf, size_t n, char *err,
+long cserve_tls_send(CSERVE_TLS *tls, const char *buf, size_t len, char *err,
                      size_t err_cap);
 
 /* The next PEM certificate in buf[*pos..len), decoded into der (len
@@ -133,9 +134,10 @@ long cserve_tls_pem_next(const char *buf, size_t len, size_t *pos,
 
 /* The other side's certificate after the handshake (a server's, or the
  * client's one a server asked for): its subject's common name (printable
- * bytes, cut at cn_cap; "" without one) and the SHA-256 of its DER as 64
+ * bytes, cut at name_cap; "" without one) and the SHA-256 of its DER as 64
  * lowercase hex digits: 0, or -1 when there is none */
-int cserve_tls_peer(CSERVE_TLS *t, char *cn, size_t cn_cap, char fpr[65]);
+int cserve_tls_peer(CSERVE_TLS *tls, char *name, size_t name_cap,
+                    char fingerprint[65]);
 
 /* A client with a config of its own instead of the process's: the CA the
  * server's certificate must come from (NULL: the system's bundle), and a
@@ -147,9 +149,10 @@ typedef struct CSERVE_TLS_CLIENT CSERVE_TLS_CLIENT;
 CSERVE_TLS_CLIENT *cserve_tls_client_new(const char *ca, const char *cert,
                                          const char *key, char *err,
                                          size_t err_cap);
-void cserve_tls_client_free(CSERVE_TLS_CLIENT *c);
-/* open()'s handshake under c's config */
-CSERVE_TLS *cserve_tls_connect(int fd, const char *host, CSERVE_TLS_CLIENT *c,
-                               long deadline, char *err, size_t err_cap);
+void cserve_tls_client_free(CSERVE_TLS_CLIENT *client);
+/* open()'s handshake under client's config */
+CSERVE_TLS *cserve_tls_connect(int fd, const char *host,
+                               CSERVE_TLS_CLIENT *client, long deadline,
+                               char *err, size_t err_cap);
 
 #endif

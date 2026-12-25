@@ -44,199 +44,243 @@ typedef struct {
 
 CSERVE_TARPIT *cserve_tarpit_new(int entries, long (*now)(void), char *err,
                                  size_t err_cap) {
-  CSERVE_TARPIT *t = calloc(1, sizeof *t);
+  CSERVE_TARPIT *tarpit = calloc(1, sizeof *tarpit);
   int sets = entries / WAYS > 0 ? entries / WAYS : 1;
-  if (!t || !(t->e = calloc((size_t)sets * WAYS, sizeof *t->e))) {
-    free(t);
+
+  if (!tarpit ||
+      !(tarpit->e = calloc((size_t)sets * WAYS, sizeof *tarpit->e))) {
+    free(tarpit);
     snprintf(err, err_cap, "out of memory");
     return NULL;
   }
-  if (getrandom(t->secret, sizeof t->secret, 0) != (ssize_t)sizeof t->secret ||
+
+  if (getrandom(tarpit->secret, sizeof tarpit->secret, 0) !=
+          (ssize_t)sizeof tarpit->secret ||
       psa_crypto_init() != PSA_SUCCESS) {
-    free(t->e);
-    free(t);
+    free(tarpit->e);
+    free(tarpit);
     snprintf(err, err_cap, "the tarpit's secret: no randomness, or no crypto");
+
     return NULL;
   }
-  t->nsets = sets;
-  t->now = now ? now : cserve_net_now;
-  pthread_mutex_init(&t->lock, NULL);
-  return t;
+
+  tarpit->nsets = sets;
+  tarpit->now = now ? now : cserve_net_now;
+  pthread_mutex_init(&tarpit->lock, NULL);
+
+  return tarpit;
 }
 
-void cserve_tarpit_free(CSERVE_TARPIT *t) {
-  if (!t) {
+void cserve_tarpit_free(CSERVE_TARPIT *tarpit) {
+  if (!tarpit) {
     return;
   }
-  pthread_mutex_destroy(&t->lock);
-  free(t->e);
-  free(t);
+
+  pthread_mutex_destroy(&tarpit->lock);
+  free(tarpit->e);
+  free(tarpit);
 }
 
 /* the key's 16 bytes and its set: a SHA-256 of the secret, which key it
  * is, the network and (for the account's) the account. A hash, not a
  * MAC: nobody ever sees one, so what's hidden is the secret alone. */
-static int key_of(const CSERVE_TARPIT *t, int kind, int family,
+static int key_of(const CSERVE_TARPIT *tarpit, int kind, int family,
                   const unsigned char *net, const char *account,
                   unsigned char key[16]) {
-  size_t alen = kind == K_ACCOUNT && account ? strlen(account) : 0;
-  size_t n = sizeof t->secret + 2 + 16 + alen;
-  unsigned char *in = malloc(n);
-  if (!in) {
+  size_t account_len = kind == K_ACCOUNT && account ? strlen(account) : 0;
+  size_t len = sizeof tarpit->secret + 2 + 16 + account_len;
+  unsigned char *input = malloc(len);
+
+  if (!input) {
     return -1;
   }
-  memcpy(in, t->secret, sizeof t->secret);
-  in[32] = (unsigned char)kind;
-  in[33] = (unsigned char)family;
-  memcpy(in + 34, net, 16);
-  memcpy(in + 50, account ? account : "", alen);
-  unsigned char h[32];
-  size_t hl = 0;
-  psa_status_t st = psa_hash_compute(PSA_ALG_SHA_256, in, n, h, sizeof h, &hl);
-  free(in);
+
+  memcpy(input, tarpit->secret, sizeof tarpit->secret);
+  input[32] = (unsigned char)kind;
+  input[33] = (unsigned char)family;
+  memcpy(input + 34, net, 16);
+  memcpy(input + 50, account ? account : "", account_len);
+  unsigned char digest[32];
+  size_t digest_len = 0;
+  psa_status_t st = psa_hash_compute(PSA_ALG_SHA_256, input, len, digest,
+                                     sizeof digest, &digest_len);
+
+  free(input);
   if (st != PSA_SUCCESS) {
     return -1;
   }
-  memcpy(key, h, 16);
-  unsigned set = (unsigned)h[16] << 24 | (unsigned)h[17] << 16 |
-                 (unsigned)h[18] << 8 | h[19];
-  return (int)(set % (unsigned)t->nsets);
+
+  memcpy(key, digest, 16);
+  unsigned set = (unsigned)digest[16] << 24 | (unsigned)digest[17] << 16 |
+                 (unsigned)digest[18] << 8 | digest[19];
+  return (int)(set % (unsigned)tarpit->nsets);
 }
 
-/* a request's keys into k: 0, or -1 */
-static int keys_of(const CSERVE_TARPIT *t, int family, const unsigned char *net,
-                   const char *account, REQ_KEYS *k) {
+/* a request's keys into keys: 0, or -1 */
+static int keys_of(const CSERVE_TARPIT *tarpit, int family,
+                   const unsigned char *net, const char *account,
+                   REQ_KEYS *keys) {
   unsigned char site[16] = {0};
   memcpy(site, net, SITE_BYTES);
-  k->n = family == 6 ? KEYS : KEYS - 1;
-  k->set[0] = key_of(t, K_ACCOUNT, family, net, account, k->key[0]);
-  k->set[1] = key_of(t, K_NETWORK, family, net, NULL, k->key[1]);
-  k->set[2] = k->n > 2 ? key_of(t, K_SITE, family, site, NULL, k->key[2]) : 0;
-  return k->set[0] < 0 || k->set[1] < 0 || k->set[2] < 0 ? -1 : 0;
+  keys->n = family == 6 ? KEYS : KEYS - 1;
+  keys->set[0] = key_of(tarpit, K_ACCOUNT, family, net, account, keys->key[0]);
+  keys->set[1] = key_of(tarpit, K_NETWORK, family, net, NULL, keys->key[1]);
+  keys->set[2] = keys->n > 2
+                     ? key_of(tarpit, K_SITE, family, site, NULL, keys->key[2])
+                     : 0;
+
+  return keys->set[0] < 0 || keys->set[1] < 0 || keys->set[2] < 0 ? -1 : 0;
 }
 
 /* the failures a quiet stretch has taken off */
-static void decay(ENTRY *e, long now) {
-  long drops = e->fails > 0 ? (now - e->last) / CSERVE_TARPIT_DECAY_MS : 0;
+static void decay(ENTRY *entry, long now) {
+  long drops =
+      entry->fails > 0 ? (now - entry->last) / CSERVE_TARPIT_DECAY_MS : 0;
   if (drops > 0) {
-    e->fails = drops >= e->fails ? 0 : e->fails - (int)drops;
-    e->last += drops * CSERVE_TARPIT_DECAY_MS;
+    entry->fails = drops >= entry->fails ? 0 : entry->fails - (int)drops;
+    entry->last += drops * CSERVE_TARPIT_DECAY_MS;
   }
 }
 
 /* the wait fails earn, past the free ones */
 static long wait_for(int fails, int grace) {
-  int n = fails - grace;
-  if (n <= 0) {
+  int counted = fails - grace;
+  if (counted <= 0) {
     return 0;
   }
-  if (n - 1 >= 20) {
+
+  if (counted - 1 >= 20) {
     return CSERVE_TARPIT_CAP_MS;
   }
-  long ms = (long)CSERVE_TARPIT_BASE_MS << (n - 1);
+
+  long ms = (long)CSERVE_TARPIT_BASE_MS << (counted - 1);
   return ms < CSERVE_TARPIT_CAP_MS ? ms : CSERVE_TARPIT_CAP_MS;
 }
 
-static ENTRY *find(CSERVE_TARPIT *t, int set, const unsigned char key[16]) {
-  ENTRY *s = t->e + (size_t)set * WAYS;
+static ENTRY *find(CSERVE_TARPIT *tarpit, int set,
+                   const unsigned char key[16]) {
+  ENTRY *ways = tarpit->e + (size_t)set * WAYS;
   for (int i = 0; i < WAYS; i++) {
-    if (s[i].used && !memcmp(s[i].key, key, 16)) {
-      return &s[i];
+    if (ways[i].used && !memcmp(ways[i].key, key, 16)) {
+      return &ways[i];
     }
   }
+
   return NULL;
 }
 
 /* key's entry, or a new one: a free one, else the one with the least
  * wait left (and of those, the fewest failures) */
-static ENTRY *claim(CSERVE_TARPIT *t, int set, const unsigned char key[16],
+static ENTRY *claim(CSERVE_TARPIT *tarpit, int set, const unsigned char key[16],
                     long now) {
-  ENTRY *e = find(t, set, key);
-  if (e) {
-    return e;
+  ENTRY *entry = find(tarpit, set, key);
+  if (entry) {
+    return entry;
   }
-  ENTRY *s = t->e + (size_t)set * WAYS, *pick = NULL;
+
+  ENTRY *ways = tarpit->e + (size_t)set * WAYS;
+  ENTRY *pick = NULL;
+
   for (int i = 0; i < WAYS && !(pick && !pick->used); i++) {
-    if (s[i].used) {
-      decay(&s[i], now);
+    if (ways[i].used) {
+      decay(&ways[i], now);
     }
-    long left = s[i].until > now ? s[i].until - now : 0;
+
+    long left = ways[i].until > now ? ways[i].until - now : 0;
     long pick_left = pick && pick->until > now ? pick->until - now : 0;
-    if (!pick || !s[i].used || left < pick_left ||
-        (left == pick_left && s[i].fails < pick->fails)) {
-      pick = &s[i];
+
+    if (!pick || !ways[i].used || left < pick_left ||
+        (left == pick_left && ways[i].fails < pick->fails)) {
+      pick = &ways[i];
     }
   }
+
   *pick = (ENTRY){.used = 1};
   memcpy(pick->key, key, 16);
   return pick;
 }
 
-static long api_waiting(CSERVE_TARPIT *t, int family, const unsigned char *net,
-                        const char *account, int extend) {
-  REQ_KEYS k;
-  if (keys_of(t, family, net, account, &k) != 0) {
+static long api_waiting(CSERVE_TARPIT *tarpit, int family,
+                        const unsigned char *net, const char *account,
+                        int extend) {
+  REQ_KEYS keys;
+  if (keys_of(tarpit, family, net, account, &keys) != 0) {
     return 0;
   }
-  pthread_mutex_lock(&t->lock);
-  long now = t->now(), left = 0;
-  for (int i = 0; i < k.n; i++) {
-    ENTRY *e = find(t, k.set[i], k.key[i]);
-    if (!e || e->until <= now) {
+
+  pthread_mutex_lock(&tarpit->lock);
+  long now = tarpit->now();
+  long left = 0;
+
+  for (int i = 0; i < keys.n; i++) {
+    ENTRY *entry = find(tarpit, keys.set[i], keys.key[i]);
+    if (!entry || entry->until <= now) {
       continue;
     }
+
     if (extend && i < 2) { /* never the /48's (tarpit.h) */
-      long until = e->until + CSERVE_TARPIT_BASE_MS;
-      e->until = until < now + CSERVE_TARPIT_CAP_MS
-                     ? until
-                     : now + CSERVE_TARPIT_CAP_MS;
+      long until = entry->until + CSERVE_TARPIT_BASE_MS;
+      entry->until = until < now + CSERVE_TARPIT_CAP_MS
+                         ? until
+                         : now + CSERVE_TARPIT_CAP_MS;
     }
-    left = e->until - now > left ? e->until - now : left;
+
+    left = entry->until - now > left ? entry->until - now : left;
   }
-  pthread_mutex_unlock(&t->lock);
+
+  pthread_mutex_unlock(&tarpit->lock);
   return left;
 }
 
-static long api_failed(CSERVE_TARPIT *t, int family, const unsigned char *net,
-                       const char *account) {
-  REQ_KEYS k;
-  if (keys_of(t, family, net, account, &k) != 0) {
+static long api_failed(CSERVE_TARPIT *tarpit, int family,
+                       const unsigned char *net, const char *account) {
+  REQ_KEYS keys;
+  if (keys_of(tarpit, family, net, account, &keys) != 0) {
     return CSERVE_TARPIT_BASE_MS; /* no key: at least the first step */
   }
-  pthread_mutex_lock(&t->lock);
-  long now = t->now(), left = 0;
+
+  pthread_mutex_lock(&tarpit->lock);
+  long now = tarpit->now();
+  long left = 0;
   static const int GRACE[KEYS] = {0, CSERVE_TARPIT_PREFIX_FREE,
                                   CSERVE_TARPIT_SITE_FREE};
-  for (int i = 0; i < k.n; i++) {
-    ENTRY *e = claim(t, k.set[i], k.key[i], now);
-    decay(e, now);
-    e->fails++;
-    e->last = now;
-    long until = now + wait_for(e->fails, GRACE[i]);
-    e->until = until > e->until ? until : e->until;
-    left = e->until - now > left ? e->until - now : left;
+
+  for (int i = 0; i < keys.n; i++) {
+    ENTRY *entry = claim(tarpit, keys.set[i], keys.key[i], now);
+    decay(entry, now);
+    entry->fails++;
+    entry->last = now;
+    long until = now + wait_for(entry->fails, GRACE[i]);
+
+    entry->until = until > entry->until ? until : entry->until;
+    left = entry->until - now > left ? entry->until - now : left;
   }
-  pthread_mutex_unlock(&t->lock);
+
+  pthread_mutex_unlock(&tarpit->lock);
   return left;
 }
 
-static void api_passed(CSERVE_TARPIT *t, int family, const unsigned char *net,
-                       const char *account) {
-  unsigned char ka[16];
-  int sa = key_of(t, K_ACCOUNT, family, net, account, ka);
-  if (sa < 0) {
+static void api_passed(CSERVE_TARPIT *tarpit, int family,
+                       const unsigned char *net, const char *account) {
+  unsigned char key[16];
+  int set = key_of(tarpit, K_ACCOUNT, family, net, account, key);
+
+  if (set < 0) {
     return;
   }
-  pthread_mutex_lock(&t->lock);
-  ENTRY *e = find(t, sa, ka);
-  if (e) {
-    *e = (ENTRY){0};
+
+  pthread_mutex_lock(&tarpit->lock);
+  ENTRY *entry = find(tarpit, set, key);
+
+  if (entry) {
+    *entry = (ENTRY){0};
   }
-  pthread_mutex_unlock(&t->lock);
+
+  pthread_mutex_unlock(&tarpit->lock);
 }
 
-CSERVE_TARPIT_API cserve_tarpit_api(CSERVE_TARPIT *t) {
-  return (CSERVE_TARPIT_API){.t = t,
+CSERVE_TARPIT_API cserve_tarpit_api(CSERVE_TARPIT *tarpit) {
+  return (CSERVE_TARPIT_API){.t = tarpit,
                              .waiting = api_waiting,
                              .failed = api_failed,
                              .passed = api_passed};

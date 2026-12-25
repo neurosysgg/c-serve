@@ -51,19 +51,25 @@ static void reply(const uint8_t *data, size_t size) {
   /* its own allocation, so reading past it is caught */
   char *buf = malloc(size ? size : 1);
   memcpy(buf, data, size);
-  CSERVE_HTTP_PARSED p;
-  char err[128], v[256];
-  if (cserve_http_parse(buf, size, &p, err, sizeof err) == 0) {
-    FUZZ_CHECK(p.body && p.body[p.len] == '\0' && p.len <= size,
-               "a parsed body isn't NUL-terminated or is too long (%zu)",
-               p.len);
-    FUZZ_CHECK(p.status >= 100 && p.status <= 999, "status %d", p.status);
-    cserve_http_header(&p, "Location", v, sizeof v);
-    cserve_http_header(&p, "content-type", v, sizeof v);
-    free(p.body);
-  } else {
+  CSERVE_HTTP_PARSED parsed;
+  char err[128];
+  char value[256];
+
+  if (cserve_http_parse(buf, size, &parsed, err, sizeof err) == 0) {
+    FUZZ_CHECK(
+        parsed.body && parsed.body[parsed.len] == '\0' && parsed.len <= size,
+        "a parsed body isn't NUL-terminated or is too long (%zu)", parsed.len);
+    FUZZ_CHECK(parsed.status >= 100 && parsed.status <= 999, "status %d",
+               parsed.status);
+    cserve_http_header(&parsed, "Location", value, sizeof value);
+    cserve_http_header(&parsed, "content-type", value, sizeof value);
+    free(parsed.body);
+  }
+
+  else {
     FUZZ_CHECK(err[0], "a refused reply without why");
   }
+
   free(buf);
 }
 
@@ -72,10 +78,11 @@ typedef struct {
   size_t len;
 } GOT;
 
-static int got_body(CSERVE_HTTP_DEC *d, const char *buf, size_t n) {
-  GOT *g = d->ctx;
-  memcpy(g->buf + g->len, buf, n);
-  g->len += n;
+static int got_body(CSERVE_HTTP_DEC *decoder, const char *buf, size_t len) {
+  GOT *got = decoder->ctx;
+  memcpy(got->buf + got->len, buf, len);
+  got->len += len;
+
   return 0;
 }
 
@@ -83,66 +90,78 @@ static void pieces(const uint8_t *data, size_t size) {
   if (size == 0) {
     return;
   }
+
   unsigned seed = data[0];
   data++;
   size--;
   char *buf = malloc(size ? size : 1);
   memcpy(buf, data, size);
-  CSERVE_HTTP_PARSED p;
+  CSERVE_HTTP_PARSED parsed;
   char err[128];
-  int whole = cserve_http_parse(buf, size, &p, err, sizeof err);
+  int whole = cserve_http_parse(buf, size, &parsed, err, sizeof err);
   /* a body is never longer than what was fed */
-  GOT g = {malloc(size + 1), 0};
-  CSERVE_HTTP_DEC d;
-  cserve_http_dec_init(&d);
-  d.on_body = got_body;
-  d.ctx = &g;
-  int r = 0;
-  for (size_t at = 0; at < size && r == 0;) {
+  GOT got = {malloc(size + 1), 0};
+  CSERVE_HTTP_DEC decoder;
+  cserve_http_dec_init(&decoder);
+  decoder.on_body = got_body;
+  decoder.ctx = &got;
+  int rc = 0;
+
+  for (size_t at = 0; at < size && rc == 0;) {
     seed = seed * 1103515245u + 12345u;
-    size_t k = 1 + (seed >> 16) % 17;
-    k = k < size - at ? k : size - at;
-    r = cserve_http_dec_feed(&d, buf + at, k, err, sizeof err);
-    at += k;
+    size_t piece = 1 + (seed >> 16) % 17;
+
+    piece = piece < size - at ? piece : size - at;
+    rc = cserve_http_dec_feed(&decoder, buf + at, piece, err, sizeof err);
+    at += piece;
   }
-  if (r == 0) {
-    r = cserve_http_dec_end(&d, err, sizeof err) == 0 ? 1 : -1;
+
+  if (rc == 0) {
+    rc = cserve_http_dec_end(&decoder, err, sizeof err) == 0 ? 1 : -1;
   }
-  FUZZ_CHECK((whole == 0) == (r == 1), "whole %d, in pieces %d", whole, r);
+
+  FUZZ_CHECK((whole == 0) == (rc == 1), "whole %d, in pieces %d", whole, rc);
   if (whole == 0) {
-    FUZZ_CHECK(p.status == d.status && p.len == g.len &&
-                   !memcmp(p.body, g.buf, g.len) &&
-                   p.headers_len == d.headers_len,
+    FUZZ_CHECK(parsed.status == decoder.status && parsed.len == got.len &&
+                   !memcmp(parsed.body, got.buf, got.len) &&
+                   parsed.headers_len == decoder.headers_len,
                "in pieces, a different reply");
-    free(p.body);
+    free(parsed.body);
   }
-  cserve_http_dec_free(&d);
-  free(g.buf);
+
+  cserve_http_dec_free(&decoder);
+  free(got.buf);
   free(buf);
 }
 
 static void url(const uint8_t *data, size_t size) {
   char *part[2];
   fuzz_split(data, size, part, 2);
-  CSERVE_URL u, r;
+  CSERVE_URL url;
+  CSERVE_URL resolved;
   char err[128];
-  if (cserve_url_parse(part[0], &u, err, sizeof err) == 0) {
-    FUZZ_CHECK(u.host[0] && u.port[0] && u.path[0] == '/',
+
+  if (cserve_url_parse(part[0], &url, err, sizeof err) == 0) {
+    FUZZ_CHECK(url.host[0] && url.port[0] && url.path[0] == '/',
                "a parsed URL without host, port or path");
-    FUZZ_CHECK(!strpbrk(u.path, " \r\n"), "a space or line break in a path");
+    FUZZ_CHECK(!strpbrk(url.path, " \r\n"), "a space or line break in a path");
     char *out;
     size_t len;
     CSERVE_HTTP_REQ req = {.url = part[0]};
-    if (cserve_http_format(&req, &u, part[1][0] & 1, &out, &len) == 0) {
+
+    if (cserve_http_format(&req, &url, part[1][0] & 1, &out, &len) == 0) {
       FUZZ_CHECK(strstr(out, "\r\n\r\n") == out + len - 4,
                  "the request's headers end before its end");
       free(out);
     }
-    if (cserve_url_resolve(&u, part[1], &r, err, sizeof err) == 0) {
-      FUZZ_CHECK(r.host[0] && r.path[0] == '/', "a resolved URL without "
-                                                "host or path");
+
+    if (cserve_url_resolve(&url, part[1], &resolved, err, sizeof err) == 0) {
+      FUZZ_CHECK(resolved.host[0] && resolved.path[0] == '/',
+                 "a resolved URL without "
+                 "host or path");
     }
   }
+
   fuzz_free(part, 2);
 }
 
@@ -150,23 +169,31 @@ static void request(const uint8_t *data, size_t size) {
   char *buf = malloc(size + 1);
   memcpy(buf, data, size);
   buf[size] = '\0';
-  CSERVE_HTTPD_REQ r;
+  CSERVE_HTTPD_REQ req;
   char err[128];
-  int st = cserve_httpd_parse(buf, &r, err, sizeof err);
-  if (st == 0) {
-    FUZZ_CHECK(r.path[0] == '/' && r.method[0], "a request without path or "
-                                                "method");
-    FUZZ_CHECK(r.query >= r.target && r.query <= r.target + strlen(r.target),
+  int status = cserve_httpd_parse(buf, &req, err, sizeof err);
+
+  if (status == 0) {
+    FUZZ_CHECK(req.path[0] == '/' && req.method[0], "a request without path or "
+                                                    "method");
+    FUZZ_CHECK(req.query >= req.target &&
+                   req.query <= req.target + strlen(req.target),
                "the query outside the target");
-    for (int i = 0; i < r.n; i++) {
-      FUZZ_CHECK(!strpbrk(r.h[i].name, " :\r\n") &&
-                     !strpbrk(r.h[i].value, "\r\n"),
+
+    for (int i = 0; i < req.n; i++) {
+      FUZZ_CHECK(!strpbrk(req.h[i].name, " :\r\n") &&
+                     !strpbrk(req.h[i].value, "\r\n"),
                  "a header with a line break or a colon in its name");
     }
-    cserve_httpd_header(&r, "Host");
-  } else {
-    FUZZ_CHECK(st >= 400 && st <= 505 && err[0], "refused with %d", st);
+
+    cserve_httpd_header(&req, "Host");
   }
+
+  else {
+    FUZZ_CHECK(status >= 400 && status <= 505 && err[0], "refused with %d",
+               status);
+  }
+
   free(buf);
 }
 
@@ -175,61 +202,73 @@ typedef struct {
   size_t len, cap;
 } UNZ;
 
-static int unz_out(void *ctx, const char *buf, size_t n) {
-  UNZ *u = ctx;
+static int unz_out(void *ctx, const char *buf, size_t len) {
+  UNZ *out = ctx;
   /* a bomb stops at 1 MB, the same place both ways */
-  size_t room = u->cap - u->len, k = n < room ? n : room;
-  memcpy(u->buf + u->len, buf, k);
-  u->len += k;
-  return u->len == u->cap;
+  size_t room = out->cap - out->len;
+  size_t taken = len < room ? len : room;
+
+  memcpy(out->buf + out->len, buf, taken);
+  out->len += taken;
+  return out->len == out->cap;
 }
 
 /* data under coding, fed in pieces of step(seed) bytes: the result */
-static int unz(const char *coding, const char *data, size_t n, unsigned seed,
-               UNZ *u) {
-  CSERVE_HTTP_CODING *c;
+static int unz(const char *coding, const char *data, size_t len, unsigned seed,
+               UNZ *out) {
+  CSERVE_HTTP_CODING *decoder;
   char err[128];
-  if (cserve_http_coding_open(coding, &c, err, sizeof err) != 1) {
+
+  if (cserve_http_coding_open(coding, &decoder, err, sizeof err) != 1) {
     return -2;
   }
-  int r = 0;
-  for (size_t at = 0; at < n && r == 0;) {
-    size_t k = n - at;
+
+  int rc = 0;
+  for (size_t at = 0; at < len && rc == 0;) {
+    size_t piece = len - at;
     if (seed) {
       seed = seed * 1103515245u + 12345u;
-      k = 1 + (seed >> 16) % 61;
-      k = k < n - at ? k : n - at;
+      piece = 1 + (seed >> 16) % 61;
+      piece = piece < len - at ? piece : len - at;
     }
-    r = cserve_http_coding_feed(c, data + at, k, unz_out, u, err, sizeof err);
-    FUZZ_CHECK(r >= 0 || err[0], "a refused body without why");
-    at += k;
+
+    rc = cserve_http_coding_feed(decoder, data + at, piece, unz_out, out, err,
+                                 sizeof err);
+    FUZZ_CHECK(rc >= 0 || err[0], "a refused body without why");
+    at += piece;
   }
-  if (r == 0) {
-    r = cserve_http_coding_end(c, err, sizeof err);
+
+  if (rc == 0) {
+    rc = cserve_http_coding_end(decoder, err, sizeof err);
   }
-  cserve_http_coding_free(c);
-  return r;
+
+  cserve_http_coding_free(decoder);
+  return rc;
 }
 
 static void coded(const uint8_t *data, size_t size) {
   if (size == 0) {
     return;
   }
+
   const char *coding = data[0] & 1 ? "gzip" : "deflate";
   unsigned seed = data[0] | 1u;
   char *buf = malloc(size);
   memcpy(buf, data + 1, size - 1);
   UNZ whole = {malloc(1 << 20), 0, 1 << 20};
   UNZ parts = {malloc(1 << 20), 0, 1 << 20};
-  int a = unz(coding, buf, size - 1, 0, &whole);
-  int b = unz(coding, buf, size - 1, seed, &parts);
-  FUZZ_CHECK(a == b, "whole %d, in pieces %d", a, b);
+  int whole_rc = unz(coding, buf, size - 1, 0, &whole);
+  int parts_rc = unz(coding, buf, size - 1, seed, &parts);
+
+  FUZZ_CHECK(whole_rc == parts_rc, "whole %d, in pieces %d", whole_rc,
+             parts_rc);
   /* a refused one may have handed on different amounts before it broke */
-  if (a >= 0) {
+  if (whole_rc >= 0) {
     FUZZ_CHECK(
         whole.len == parts.len && !memcmp(whole.buf, parts.buf, whole.len),
         "in pieces, a different body (%zu vs %zu)", whole.len, parts.len);
   }
+
   free(whole.buf);
   free(parts.buf);
   free(buf);
@@ -240,29 +279,40 @@ static void pem(const uint8_t *data, size_t size) {
   unsigned char *der = malloc(size ? size : 1);
   unsigned char *ref = malloc(size ? size : 1);
   memcpy(buf, data, size);
-  size_t pos = 0, last = 0;
-  long n;
-  while ((n = cserve_tls_pem_next(buf, size, &pos, der)) != 0) {
+  size_t pos = 0;
+  size_t last = 0;
+  long der_len;
+
+  while ((der_len = cserve_tls_pem_next(buf, size, &pos, der)) != 0) {
     FUZZ_CHECK(pos > last && pos <= size, "no progress (%zu after %zu)", pos,
                last);
-    if (n > 0) {
-      FUZZ_CHECK((size_t)n <= size, "%ld bytes out of %zu", n, size);
+    if (der_len > 0) {
+      FUZZ_CHECK((size_t)der_len <= size, "%ld bytes out of %zu", der_len,
+                 size);
       /* the block's body (after the first BEGIN past the last block), as
        * mbedtls decodes it */
       static const char BEGIN[] = "-----BEGIN CERTIFICATE-----";
-      const char *b = memmem(buf + last, pos - last, BEGIN, sizeof BEGIN - 1);
-      const char *e = buf + pos - (sizeof "-----END CERTIFICATE-----" - 1);
-      FUZZ_CHECK(b != NULL, "a block without its BEGIN");
-      b += sizeof BEGIN - 1;
-      size_t olen = 0;
-      int ret = mbedtls_base64_decode(
-          ref, size, &olen, (const unsigned char *)b, (size_t)(e - b));
-      FUZZ_CHECK(ret == 0 && olen == (size_t)n && !memcmp(ref, der, olen),
+      const char *body =
+          memmem(buf + last, pos - last, BEGIN, sizeof BEGIN - 1);
+      const char *body_end =
+          buf + pos - (sizeof "-----END CERTIFICATE-----" - 1);
+
+      FUZZ_CHECK(body != NULL, "a block without its BEGIN");
+      body += sizeof BEGIN - 1;
+      size_t ref_len = 0;
+      int ret = mbedtls_base64_decode(ref, size, &ref_len,
+                                      (const unsigned char *)body,
+                                      (size_t)(body_end - body));
+
+      FUZZ_CHECK(ret == 0 && ref_len == (size_t)der_len &&
+                     !memcmp(ref, der, ref_len),
                  "a block mbedtls decodes otherwise (%d, %zu vs %ld bytes)",
-                 ret, olen, n);
+                 ret, ref_len, der_len);
     }
+
     last = pos;
   }
+
   free(buf);
   free(der);
   free(ref);
@@ -271,46 +321,58 @@ static void pem(const uint8_t *data, size_t size) {
 static void cgi_head(const uint8_t *data, size_t size) {
   char *buf = malloc(size ? size : 1);
   memcpy(buf, data, size);
-  CSERVE_HTTPD_REPLY rep;
-  char type[256], err[160];
-  memset(&rep, 0, sizeof rep);
+  CSERVE_HTTPD_REPLY reply;
+  char type[256];
+  char err[160];
+  memset(&reply, 0, sizeof reply);
   long whole =
-      cserve_cgi_head(buf, size, &rep, type, sizeof type, err, sizeof err);
+      cserve_cgi_head(buf, size, &reply, type, sizeof type, err, sizeof err);
+
   if (whole > 0) {
     FUZZ_CHECK((size_t)whole <= size, "the body starts past the end (%ld)",
                whole);
-    FUZZ_CHECK(rep.status >= 200 && rep.status <= 599, "status %d", rep.status);
+    FUZZ_CHECK(reply.status >= 200 && reply.status <= 599, "status %d",
+               reply.status);
     FUZZ_CHECK(!strpbrk(type, "\r\n") &&
-                   strlen(rep.headers) < sizeof rep.headers,
+                   strlen(reply.headers) < sizeof reply.headers,
                "a line break in the type, or headers overrun");
+
     /* every header line well formed: no bare CR or LF inside */
-    for (const char *p = rep.headers; *p;) {
-      const char *e = strstr(p, "\r\n");
-      FUZZ_CHECK(e && !memchr(p, '\n', (size_t)(e - p)) &&
-                     !memchr(p, '\r', (size_t)(e - p)),
+    for (const char *line = reply.headers; *line;) {
+      const char *line_end = strstr(line, "\r\n");
+      FUZZ_CHECK(line_end && !memchr(line, '\n', (size_t)(line_end - line)) &&
+                     !memchr(line, '\r', (size_t)(line_end - line)),
                  "a header line that isn't one");
-      if (!e) {
+
+      if (!line_end) {
         break;
       }
-      p = e + 2;
+
+      line = line_end + 2;
     }
-  } else if (whole < 0) {
+  }
+
+  else if (whole < 0) {
     FUZZ_CHECK(err[0], "a refused head without why");
   }
+
   /* as it comes in: not whole until the length it's whole at */
-  for (size_t n = 0; whole > 0 && n < (size_t)whole && n < 512; n++) {
-    long r = cserve_cgi_head(buf, n, &rep, type, sizeof type, err, sizeof err);
-    FUZZ_CHECK(r <= 0, "whole at %zu of %ld", n, whole);
+  for (size_t have = 0; whole > 0 && have < (size_t)whole && have < 512;
+       have++) {
+    long rc =
+        cserve_cgi_head(buf, have, &reply, type, sizeof type, err, sizeof err);
+    FUZZ_CHECK(rc <= 0, "whole at %zu of %ld", have, whole);
   }
+
   free(buf);
 }
 
 static char g_paths_root[PATH_MAX];
 
 static void paths_gone(void) {
-  char rm[PATH_MAX + 16];
-  snprintf(rm, sizeof rm, "rm -rf '%s'", g_paths_root);
-  (void)!system(rm);
+  char command[PATH_MAX + 16];
+  snprintf(command, sizeof command, "rm -rf '%s'", g_paths_root);
+  (void)!system(command);
 }
 
 /* the root mode 7 routes into (gone at exit): a file, a stamped asset's,
@@ -322,47 +384,58 @@ static const char *paths_root(void) {
     if (!mkdtemp(dir)) {
       abort();
     }
-    char p[PATH_MAX];
+
+    char path[PATH_MAX];
     const char *dirs[] = {"assets", "assets/js", "sub"};
+
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
-      snprintf(p, sizeof p, "%s/%s", dir, dirs[i]);
-      mkdir(p, 0700);
+      snprintf(path, sizeof path, "%s/%s", dir, dirs[i]);
+      mkdir(path, 0700);
     }
+
     const char *files[] = {"a.css", "assets/js/main.js", "sub/page.html",
                            "index.php", ".user.ini"};
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
-      snprintf(p, sizeof p, "%s/%s", dir, files[i]);
-      FILE *f = fopen(p, "w");
-      if (f) {
-        fclose(f);
+      snprintf(path, sizeof path, "%s/%s", dir, files[i]);
+      FILE *file = fopen(path, "w");
+
+      if (file) {
+        fclose(file);
       }
     }
+
     if (!realpath(dir, root)) {
       abort();
     }
+
     atexit(paths_gone);
   }
+
   return root;
 }
 
-static void on_any(const CSERVE_HTTPD_REQ *r, const char *body,
-                   const CSERVE_ROUTE_MATCH *m, CSERVE_HTTPD_REPLY *rep) {
-  (void)r;
+static void on_any(const CSERVE_HTTPD_REQ *req, const char *body,
+                   const CSERVE_ROUTE_MATCH *match, CSERVE_HTTPD_REPLY *reply) {
+  (void)req;
   (void)body;
-  for (int i = 0; i < m->n; i++) {
-    const char *v = m->p[i].value;
-    if (strcmp(m->p[i].name, "*") == 0) {
+
+  for (int i = 0; i < match->n; i++) {
+    const char *value = match->p[i].value;
+    if (strcmp(match->p[i].name, "*") == 0) {
       /* the rest: no segment of it dotted */
-      for (const char *q = v; *q; q++) {
-        FUZZ_CHECK(!(*q == '.' && (q == v || q[-1] == '/')),
-                   "a dot-segment in the rest: %s", v);
+      for (const char *cur = value; *cur; cur++) {
+        FUZZ_CHECK(!(*cur == '.' && (cur == value || cur[-1] == '/')),
+                   "a dot-segment in the rest: %s", value);
       }
-    } else {
-      FUZZ_CHECK(*v && *v != '.' && !strchr(v, '/'),
-                 "a capture that isn't one segment: %s", v);
+    }
+
+    else {
+      FUZZ_CHECK(*value && *value != '.' && !strchr(value, '/'),
+                 "a capture that isn't one segment: %s", value);
     }
   }
-  rep->status = 200;
+
+  reply->status = 200;
 }
 
 static const CSERVE_ROUTE FUZZ_ROUTES[] = {
@@ -378,34 +451,41 @@ static void paths(const uint8_t *data, size_t size) {
   if (size == 0) {
     return;
   }
+
   /* the first byte: the method; the rest the path (as httpd decoded it) */
   static const char *const METHOD[] = {"GET", "HEAD", "POST", "DELETE", "BREW"};
-  CSERVE_HTTPD_REQ r;
-  memset(&r, 0, sizeof r);
-  snprintf(r.method, sizeof r.method, "%s", METHOD[data[0] % 5]);
-  size_t n = size - 1 < sizeof r.path - 1 ? size - 1 : sizeof r.path - 1;
-  memcpy(r.path, data + 1, n);
-  r.path[n] = '\0';
+  CSERVE_HTTPD_REQ req;
+  memset(&req, 0, sizeof req);
+  snprintf(req.method, sizeof req.method, "%s", METHOD[data[0] % 5]);
+  size_t path_len =
+      size - 1 < sizeof req.path - 1 ? size - 1 : sizeof req.path - 1;
+
+  memcpy(req.path, data + 1, path_len);
+  req.path[path_len] = '\0';
   const char *root = paths_root();
-  size_t rl = strlen(root);
+  size_t root_len = strlen(root);
+
   for (int front = 0; front < 2; front++) {
-    CSERVE_STATIC s = {.root = root, .climb_front = front};
-    CSERVE_STATIC_ROUTE rt;
-    cserve_static_route(&s, r.path, &rt);
-    FUZZ_CHECK(rt.kind != CSERVE_STATIC_FILE ||
-                   (!strncmp(rt.file, root, rl) && rt.file[rl] == '/'),
-               "a file outside the root: %s", rt.file);
-    FUZZ_CHECK(rt.kind == CSERVE_STATIC_FILE || !rt.immutable,
+    CSERVE_STATIC site = {.root = root, .climb_front = front};
+    CSERVE_STATIC_ROUTE found;
+    cserve_static_route(&site, req.path, &found);
+    FUZZ_CHECK(found.kind != CSERVE_STATIC_FILE ||
+                   (!strncmp(found.file, root, root_len) &&
+                    found.file[root_len] == '/'),
+               "a file outside the root: %s", found.file);
+    FUZZ_CHECK(found.kind == CSERVE_STATIC_FILE || !found.immutable,
                "immutable but not a file");
   }
-  CSERVE_HTTPD_REPLY rep = {0};
+
+  CSERVE_HTTPD_REPLY reply = {0};
   int answered = cserve_route_dispatch(
-      FUZZ_ROUTES, (int)(sizeof FUZZ_ROUTES / sizeof *FUZZ_ROUTES), &r, NULL,
-      &rep);
-  FUZZ_CHECK(!answered || rep.status == 200 || rep.status == 405,
-             "dispatch answered %d", rep.status);
-  if (rep.owned) {
-    free(rep.body);
+      FUZZ_ROUTES, (int)(sizeof FUZZ_ROUTES / sizeof *FUZZ_ROUTES), &req, NULL,
+      &reply);
+
+  FUZZ_CHECK(!answered || reply.status == 200 || reply.status == 405,
+             "dispatch answered %d", reply.status);
+  if (reply.owned) {
+    free(reply.body);
   }
 }
 
@@ -414,6 +494,7 @@ static void framed(const uint8_t *data, size_t size) {
   if (size == 0) {
     return;
   }
+
   unsigned seed = data[0] | 1u;
   data++;
   size--;
@@ -421,140 +502,170 @@ static void framed(const uint8_t *data, size_t size) {
   enum { CAP = 512 };
   char *buf = malloc(size ? size : 1);
   memcpy(buf, data, size);
-  char whole_out[CAP], piece_out[CAP], err[128];
-  CSERVE_HTTPD_FRAME fw = {0}, fp = {0};
-  int sw = -1, sp = -1;
-  int w =
-      cserve_httpd_frame(&fw, buf, size, whole_out, CAP, &sw, err, sizeof err);
-  int p = 0;
-  for (size_t have = 0; have < size && p == 0;) {
+  char whole_out[CAP];
+  char piece_out[CAP];
+  char err[128];
+  CSERVE_HTTPD_FRAME whole_frame = {0};
+  CSERVE_HTTPD_FRAME piece_frame = {0};
+  int whole_status = -1;
+  int piece_status = -1;
+  int whole = cserve_httpd_frame(&whole_frame, buf, size, whole_out, CAP,
+                                 &whole_status, err, sizeof err);
+  int pieces = 0;
+
+  for (size_t have = 0; have < size && pieces == 0;) {
     seed = seed * 1103515245u + 12345u;
-    size_t k = 1 + (seed >> 16) % 23;
-    have += k < size - have ? k : size - have;
-    p = cserve_httpd_frame(&fp, buf, have, piece_out, CAP, &sp, err,
-                           sizeof err);
+    size_t piece = 1 + (seed >> 16) % 23;
+
+    have += piece < size - have ? piece : size - have;
+    pieces = cserve_httpd_frame(&piece_frame, buf, have, piece_out, CAP,
+                                &piece_status, err, sizeof err);
   }
-  FUZZ_CHECK(w == p, "whole %d, in pieces %d", w, p);
-  if (w == 1) {
-    FUZZ_CHECK(fw.pos == fp.pos && fw.len == fp.len &&
-                   !memcmp(whole_out, piece_out, fw.len + 1),
+
+  FUZZ_CHECK(whole == pieces, "whole %d, in pieces %d", whole, pieces);
+  if (whole == 1) {
+    FUZZ_CHECK(whole_frame.pos == piece_frame.pos &&
+                   whole_frame.len == piece_frame.len &&
+                   !memcmp(whole_out, piece_out, whole_frame.len + 1),
                "in pieces, a different head");
-    FUZZ_CHECK(fw.len < CAP && whole_out[fw.len] == '\0',
+    FUZZ_CHECK(whole_frame.len < CAP && whole_out[whole_frame.len] == '\0',
                "the head is NUL-terminated within its cap");
-    CSERVE_HTTPD_REQ *r = malloc(sizeof *r);
-    (void)cserve_httpd_parse(whole_out, r, err, sizeof err);
-    free(r);
-  } else if (w < 0) {
-    FUZZ_CHECK(sw == sp && (sw == 0 || sw == 400 || sw == 431),
-               "refused with %d whole, %d in pieces", sw, sp);
+    CSERVE_HTTPD_REQ *req = malloc(sizeof *req);
+
+    (void)cserve_httpd_parse(whole_out, req, err, sizeof err);
+    free(req);
   }
+
+  else if (whole < 0) {
+    FUZZ_CHECK(
+        whole_status == piece_status &&
+            (whole_status == 0 || whole_status == 400 || whole_status == 431),
+        "refused with %d whole, %d in pieces", whole_status, piece_status);
+  }
+
   free(buf);
 }
 
 static void encodings(const uint8_t *data, size_t size) {
-  char *ae = malloc(size + 16);
-  memcpy(ae, data, size);
-  ae[size] = '\0';
-  (void)cserve_static_accepts_gzip(ae);
+  char *accepted = malloc(size + 16);
+  memcpy(accepted, data, size);
+  accepted[size] = '\0';
+  (void)cserve_static_accepts_gzip(accepted);
   /* a NUL inside it ends it: what follows is appended to what's read */
-  memcpy(ae + strlen(ae), ", gzip;q=0", 11);
-  FUZZ_CHECK(!cserve_static_accepts_gzip(ae), "gzip;q=0 last, still gzip");
-  free(ae);
+  memcpy(accepted + strlen(accepted), ", gzip;q=0", 11);
+  FUZZ_CHECK(!cserve_static_accepts_gzip(accepted),
+             "gzip;q=0 last, still gzip");
+  free(accepted);
 }
 
 static void names(const uint8_t *data, size_t size) {
-  char *s = malloc(size ? size : 1);
-  if (!s) {
+  char *text = malloc(size ? size : 1);
+  if (!text) {
     return;
   }
-  memcpy(s, data, size);
-  if (cserve_tls_name_ok(s, size)) {
+
+  memcpy(text, data, size);
+  if (cserve_tls_name_ok(text, size)) {
     FUZZ_CHECK(size >= 1 && size <= 253, "a name's length");
-    FUZZ_CHECK(s[0] != '.' && s[size - 1] != '.' && s[0] != '-' &&
-                   s[size - 1] != '-',
+    FUZZ_CHECK(text[0] != '.' && text[size - 1] != '.' && text[0] != '-' &&
+                   text[size - 1] != '-',
                "a name's ends");
     size_t label = 0;
+
     for (size_t i = 0; i < size; i++) {
-      FUZZ_CHECK((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') ||
-                     s[i] == '-' || s[i] == '.',
+      FUZZ_CHECK((text[i] >= 'a' && text[i] <= 'z') ||
+                     (text[i] >= '0' && text[i] <= '9') || text[i] == '-' ||
+                     text[i] == '.',
                  "a name's bytes");
-      FUZZ_CHECK(!(s[i] == '.' && (label == 0 || s[i - 1] == '-')),
+      FUZZ_CHECK(!(text[i] == '.' && (label == 0 || text[i - 1] == '-')),
                  "a name's labels: none empty, none ending in '-'");
-      FUZZ_CHECK(!(s[i] == '-' && label == 0), "no label starts with '-'");
-      label = s[i] == '.' ? 0 : label + 1;
+      FUZZ_CHECK(!(text[i] == '-' && label == 0), "no label starts with '-'");
+      label = text[i] == '.' ? 0 : label + 1;
       FUZZ_CHECK(label <= 63, "a label's length");
     }
   }
-  if (cserve_acme_token_ok(s, size)) {
+
+  if (cserve_acme_token_ok(text, size)) {
     FUZZ_CHECK(size >= 1 && size <= 128, "a token's length");
-    FUZZ_CHECK(!memchr(s, '/', size) && !memchr(s, '.', size) &&
-                   !memchr(s, '\0', size) && !memchr(s, '%', size),
+    FUZZ_CHECK(!memchr(text, '/', size) && !memchr(text, '.', size) &&
+                   !memchr(text, '\0', size) && !memchr(text, '%', size),
                "a token leaves no directory");
   }
-  free(s);
+
+  free(text);
 }
 
-static int is_https(const char *u) { return !strncmp(u, "https://", 8); }
+static int is_https(const char *url) { return !strncmp(url, "https://", 8); }
 
 static void acme_objects(const uint8_t *data, size_t size) {
-  char *s = malloc(size + 1);
-  if (!s) {
+  char *json = malloc(size + 1);
+  if (!json) {
     return;
   }
-  memcpy(s, data, size);
-  s[size] = '\0';
+
+  memcpy(json, data, size);
+  json[size] = '\0';
   char err[200];
-  CSERVE_ACME_DIRECTORY d;
-  if (cserve_acme_directory(s, &d, err, sizeof err) == 0) {
-    FUZZ_CHECK(is_https(d.new_nonce) && is_https(d.new_account) &&
-                   is_https(d.new_order),
+  CSERVE_ACME_DIRECTORY directory;
+
+  if (cserve_acme_directory(json, &directory, err, sizeof err) == 0) {
+    FUZZ_CHECK(is_https(directory.new_nonce) &&
+                   is_https(directory.new_account) &&
+                   is_https(directory.new_order),
                "a directory's URLs");
   }
-  CSERVE_ACME_ORDER o;
-  if (cserve_acme_order(s, &o, err, sizeof err) == 0) {
-    FUZZ_CHECK(o.nauthz >= 1 && o.nauthz <= CSERVE_ACME_AUTHZ_MAX &&
-                   is_https(o.finalize) &&
-                   (!o.certificate[0] || is_https(o.certificate)),
+
+  CSERVE_ACME_ORDER order;
+  if (cserve_acme_order(json, &order, err, sizeof err) == 0) {
+    FUZZ_CHECK(order.nauthz >= 1 && order.nauthz <= CSERVE_ACME_AUTHZ_MAX &&
+                   is_https(order.finalize) &&
+                   (!order.certificate[0] || is_https(order.certificate)),
                "an order's URLs");
-    for (int i = 0; i < o.nauthz; i++) {
-      FUZZ_CHECK(is_https(o.authz[i]), "an authorization's URL");
+    for (int i = 0; i < order.nauthz; i++) {
+      FUZZ_CHECK(is_https(order.authz[i]), "an authorization's URL");
     }
   }
-  CSERVE_ACME_AUTHZ a;
-  if (cserve_acme_authz(s, &a, err, sizeof err) == 0) {
-    FUZZ_CHECK(is_https(a.url) &&
-                   cserve_acme_token_ok(a.token, strlen(a.token)),
+
+  CSERVE_ACME_AUTHZ authz;
+  if (cserve_acme_authz(json, &authz, err, sizeof err) == 0) {
+    FUZZ_CHECK(is_https(authz.url) &&
+                   cserve_acme_token_ok(authz.token, strlen(authz.token)),
                "an authorization's challenge");
   }
-  CSERVE_ACME_PROBLEM p;
-  cserve_acme_problem(s, &p);
-  free(s);
+
+  CSERVE_ACME_PROBLEM problem;
+  cserve_acme_problem(json, &problem);
+  free(json);
 }
 
 static void relay(const uint8_t *data, size_t size) {
   if (size < CSERVE_RELAY_FIXED) {
     return; /* the loop asks nothing before it has these */
   }
+
   char err[200] = "";
   /* its own allocations, so reading past one is caught */
   char *fixed = malloc(CSERVE_RELAY_FIXED);
   memcpy(fixed, data, CSERVE_RELAY_FIXED);
   long want = cserve_relay_size(fixed, err, sizeof err);
+
   free(fixed);
   FUZZ_CHECK(want == -1 ||
                  (want >= CSERVE_RELAY_FIXED && want <= CSERVE_RELAY_MAX),
              "a header of %ld bytes", want);
   FUZZ_CHECK(want > 0 || err[0], "a refused size without why");
   size_t len = want > 0 && (size_t)want < size ? (size_t)want : size;
-  char *h = malloc(len);
-  memcpy(h, data, len);
-  struct sockaddr_storage sa;
+  char *header = malloc(len);
+  memcpy(header, data, len);
+  struct sockaddr_storage visitor;
   err[0] = '\0';
-  int r = cserve_relay_read(h, len, &sa, err, sizeof err);
-  free(h);
-  FUZZ_CHECK(r < 0 || (long)len == want, "read at %zu, not %ld", len, want);
-  FUZZ_CHECK(r >= 0 || err[0], "a refused header without why");
-  FUZZ_CHECK(r != 1 || sa.ss_family == AF_INET || sa.ss_family == AF_INET6,
+  int rc = cserve_relay_read(header, len, &visitor, err, sizeof err);
+
+  free(header);
+  FUZZ_CHECK(rc < 0 || (long)len == want, "read at %zu, not %ld", len, want);
+  FUZZ_CHECK(rc >= 0 || err[0], "a refused header without why");
+  FUZZ_CHECK(rc != 1 || visitor.ss_family == AF_INET ||
+                 visitor.ss_family == AF_INET6,
              "a visitor with no address");
 }
 
@@ -562,32 +673,58 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   if (size == 0) {
     return 0;
   }
+
   if (data[0] == 0) {
     reply(data + 1, size - 1);
-  } else if (data[0] == 1) {
+  }
+
+  else if (data[0] == 1) {
     url(data + 1, size - 1);
-  } else if (data[0] == 2) {
+  }
+
+  else if (data[0] == 2) {
     pieces(data + 1, size - 1);
-  } else if (data[0] == 4) {
+  }
+
+  else if (data[0] == 4) {
     coded(data + 1, size - 1);
-  } else if (data[0] == 5) {
+  }
+
+  else if (data[0] == 5) {
     cgi_head(data + 1, size - 1);
-  } else if (data[0] == 6) {
+  }
+
+  else if (data[0] == 6) {
     pem(data + 1, size - 1);
-  } else if (data[0] == 7) {
+  }
+
+  else if (data[0] == 7) {
     paths(data + 1, size - 1);
-  } else if (data[0] == 8) {
+  }
+
+  else if (data[0] == 8) {
     framed(data + 1, size - 1);
-  } else if (data[0] == 9) {
+  }
+
+  else if (data[0] == 9) {
     encodings(data + 1, size - 1);
-  } else if (data[0] == 10) {
+  }
+
+  else if (data[0] == 10) {
     names(data + 1, size - 1);
-  } else if (data[0] == 11) {
+  }
+
+  else if (data[0] == 11) {
     acme_objects(data + 1, size - 1);
-  } else if (data[0] == 12) {
+  }
+
+  else if (data[0] == 12) {
     relay(data + 1, size - 1);
-  } else {
+  }
+
+  else {
     request(data + 1, size - 1);
   }
+
   return 0;
 }

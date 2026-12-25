@@ -29,9 +29,9 @@ typedef struct {
 } CSERVE_VIEW;
 
 /* the document around a view, in language lang */
-typedef const CSERVE_NODE *(*CSERVE_SHELL_FN)(CSERVE_ARENA *a,
-                                              const CSERVE_VIEW *v, int lang,
-                                              void *ud);
+typedef const CSERVE_NODE *(*CSERVE_SHELL_FN)(CSERVE_ARENA *arena,
+                                              const CSERVE_VIEW *view, int lang,
+                                              void *ctx);
 
 typedef struct {
   const CSERVE_LANGUAGES *languages;
@@ -43,15 +43,15 @@ typedef struct {
 /* the request's language (Request::language()): the cookie when it
  * names one offered exactly, else Accept-Language's choice, else the
  * default */
-int cserve_page_language(const CSERVE_SITE *site, const CSERVE_HTTPD_REQ *r);
+int cserve_page_language(const CSERVE_SITE *site, const CSERVE_HTTPD_REQ *req);
 
-/* v answered with status into rep (whose headers the caller may have
+/* view answered with status into reply (whose headers the caller may have
  * started: a Cache-Control there is kept, and the page isn't validated).
  * A tree that fails to render, or an arena that failed while it was
  * built, is a 500 with why in the log. */
-void cserve_page(const CSERVE_SITE *site, const CSERVE_HTTPD_REQ *r,
-                 CSERVE_ARENA *a, const CSERVE_VIEW *v, int status,
-                 CSERVE_HTTPD_REPLY *rep);
+void cserve_page(const CSERVE_SITE *site, const CSERVE_HTTPD_REQ *req,
+                 CSERVE_ARENA *arena, const CSERVE_VIEW *view, int status,
+                 CSERVE_HTTPD_REPLY *reply);
 
 /* the body's validator: the hex of the first 16 bytes of its SHA-256,
  * into out (33 bytes) */

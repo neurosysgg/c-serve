@@ -49,45 +49,46 @@ typedef struct {
 
 typedef struct CSERVE_NODE CSERVE_NODE;
 
-CSERVE_NODE *cserve_el(CSERVE_ARENA *a, const CSERVE_TAG *tag);
-/* el with attr set to value (copied), where it was if el had it already,
+CSERVE_NODE *cserve_el(CSERVE_ARENA *arena, const CSERVE_TAG *tag);
+/* elem with attr set to value (copied), where it was if elem had it already,
  * else last */
-CSERVE_NODE *cserve_attr(CSERVE_ARENA *a, const CSERVE_NODE *el,
+CSERVE_NODE *cserve_attr(CSERVE_ARENA *arena, const CSERVE_NODE *elem,
                          const CSERVE_ATTR *attr, const char *value);
 /* ... to a translatable, resolved in the element's language at render */
-CSERVE_NODE *cserve_attr_tr(CSERVE_ARENA *a, const CSERVE_NODE *el,
+CSERVE_NODE *cserve_attr_tr(CSERVE_ARENA *arena, const CSERVE_NODE *elem,
                             const CSERVE_ATTR *attr, const CSERVE_TR *value);
 /* ... written bare (<audio controls>); on = 0 takes attr away */
-CSERVE_NODE *cserve_attr_bool(CSERVE_ARENA *a, const CSERVE_NODE *el,
+CSERVE_NODE *cserve_attr_bool(CSERVE_ARENA *arena, const CSERVE_NODE *elem,
                               const CSERVE_ATTR *attr, int on);
-/* el with the children after its own (NULL-terminated; the macro adds it) */
-CSERVE_NODE *cserve_containing_(CSERVE_ARENA *a, const CSERVE_NODE *el, ...);
+/* elem with the children after its own (NULL-terminated; the macro adds it) */
+CSERVE_NODE *cserve_containing_(CSERVE_ARENA *arena, const CSERVE_NODE *elem,
+                                ...);
 #define cserve_containing(a, el, ...)                                          \
   cserve_containing_(a, el, __VA_ARGS__, NULL)
 
-/* s as text (copied) */
-CSERVE_NODE *cserve_text(CSERVE_ARENA *a, const char *s);
-/* t, in the language in scope where it's rendered */
-CSERVE_NODE *cserve_tr(CSERVE_ARENA *a, const CSERVE_TR *t);
+/* text as a node (copied) */
+CSERVE_NODE *cserve_text(CSERVE_ARENA *arena, const char *text);
+/* tr, in the language in scope where it's rendered */
+CSERVE_NODE *cserve_tr(CSERVE_ARENA *arena, const CSERVE_TR *tr);
 /* the nodes, no element around them (NULL-terminated; the macro adds it) */
-CSERVE_NODE *cserve_fragment_(CSERVE_ARENA *a, ...);
+CSERVE_NODE *cserve_fragment_(CSERVE_ARENA *arena, ...);
 #define cserve_fragment(...) cserve_fragment_(__VA_ARGS__, NULL)
 /* nothing: an empty fragment, for a child that's there only sometimes */
 CSERVE_NODE *cserve_nothing(void);
 /* the doctype, then html */
-CSERVE_NODE *cserve_document(CSERVE_ARENA *a, const CSERVE_NODE *html);
+CSERVE_NODE *cserve_document(CSERVE_ARENA *arena, const CSERVE_NODE *html);
 
 /* a fragment grown a node at a time (a list's items, a loop's) */
 typedef struct CSERVE_LIST CSERVE_LIST;
-CSERVE_LIST *cserve_list(CSERVE_ARENA *a);
-void cserve_list_add(CSERVE_LIST *l, CSERVE_NODE *n);
-CSERVE_NODE *cserve_list_node(const CSERVE_LIST *l);
+CSERVE_LIST *cserve_list(CSERVE_ARENA *arena);
+void cserve_list_add(CSERVE_LIST *list, CSERVE_NODE *node);
+CSERVE_NODE *cserve_list_node(const CSERVE_LIST *list);
 
-/* n rendered (depth 0, language lang of langs; -1: none yet) into a
+/* node rendered (depth 0, language lang of langs; -1: none yet) into a
  * malloc'd string (*out, *len bytes, NUL-terminated): 0, or -1 with the
  * arena failed (why: cserve_arena_error) and *out NULL. An arena that
  * failed before render renders nothing. */
-int cserve_render(CSERVE_ARENA *a, const CSERVE_NODE *n,
+int cserve_render(CSERVE_ARENA *arena, const CSERVE_NODE *node,
                   const CSERVE_LANGUAGES *langs, int lang, char **out,
                   size_t *len);
 
@@ -98,8 +99,8 @@ int cserve_render(CSERVE_ARENA *a, const CSERVE_NODE *n,
  * "/\r\n/host", which a browser reads as //host, doesn't */
 int cserve_stays_on_origin(const char *value);
 
-/* s (n bytes) escaped as text and attribute values are, to add */
-void cserve_escape(void (*add)(void *ctx, const char *s, size_t n), void *ctx,
-                   const char *s, size_t n);
+/* text (len bytes) escaped as text and attribute values are, to add */
+void cserve_escape(void (*add)(void *ctx, const char *text, size_t len),
+                   void *ctx, const char *text, size_t len);
 
 #endif

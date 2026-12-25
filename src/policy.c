@@ -10,84 +10,100 @@ typedef struct {
   int directives; /* written into the CSP so far */
 } OUT;
 
-static void add(OUT *o, const char *s) {
-  size_t n = strlen(s);
-  if (o->over || o->len + n >= o->cap) {
-    o->over = 1;
+static void add(OUT *out, const char *text) {
+  size_t len = strlen(text);
+  if (out->over || out->len + len >= out->cap) {
+    out->over = 1;
     return;
   }
-  memcpy(o->s + o->len, s, n + 1);
-  o->len += n;
+
+  memcpy(out->s + out->len, text, len + 1);
+  out->len += len;
 }
 
 /* "; name 'self' host ..." for one directive of the CSP, its sources
  * checked: 0, or -1 */
-static int directive(OUT *o, const char *name, const char *own,
+static int directive(OUT *out, const char *name, const char *own,
                      const char *const *hosts, char *err, size_t err_cap) {
-  if (o->directives++) {
-    add(o, "; ");
+  if (out->directives++) {
+    add(out, "; ");
   }
-  add(o, name);
+
+  add(out, name);
   if (own) {
-    add(o, " ");
-    add(o, own);
+    add(out, " ");
+    add(out, own);
   }
+
   for (int i = 0; hosts && hosts[i]; i++) {
     if (!*hosts[i] || strpbrk(hosts[i], " ;,'\"\r\n\t")) {
       snprintf(err, err_cap, "\"%s\" isn't a source a %s can name", hosts[i],
                name);
       return -1;
     }
-    add(o, " ");
-    add(o, hosts[i]);
+
+    add(out, " ");
+    add(out, hosts[i]);
   }
+
   return 0;
 }
 
-int cserve_security_headers(const CSERVE_SECURITY *p, char *out, size_t cap,
-                            char *err, size_t err_cap) {
+int cserve_security_headers(const CSERVE_SECURITY *policy, char *out,
+                            size_t cap, char *err, size_t err_cap) {
   static const CSERVE_SECURITY NONE = {0};
-  p = p ? p : &NONE;
-  OUT o = {.s = out, .cap = cap};
+  policy = policy ? policy : &NONE;
+  OUT headers = {.s = out, .cap = cap};
+
   if (cap) {
     out[0] = '\0';
   }
-  add(&o, "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
-          "Content-Security-Policy: ");
+
+  add(&headers,
+      "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
+      "Content-Security-Policy: ");
   int bad =
-      directive(&o, "default-src", "'self'", NULL, err, err_cap) ||
-      directive(&o, "script-src", "'self'", p->script, err, err_cap) ||
-      directive(&o, "style-src", "'self'", p->style, err, err_cap) ||
-      directive(&o, "img-src", "'self'", p->img, err, err_cap) ||
-      directive(&o, "frame-src", p->frame && p->frame[0] ? NULL : "'none'",
-                p->frame, err, err_cap) ||
-      (p->connect && p->connect[0] &&
-       directive(&o, "connect-src", "'self'", p->connect, err, err_cap)) ||
-      (p->media && p->media[0] &&
-       directive(&o, "media-src", "'self'", p->media, err, err_cap)) ||
-      (p->font && p->font[0] &&
-       directive(&o, "font-src", "'self'", p->font, err, err_cap)) ||
-      directive(&o, "base-uri", "'self'", NULL, err, err_cap) ||
-      directive(&o, "form-action", "'self'", NULL, err, err_cap) ||
-      directive(&o, "frame-ancestors", "'none'", NULL, err, err_cap) ||
-      directive(&o, "object-src", "'none'", NULL, err, err_cap);
+      directive(&headers, "default-src", "'self'", NULL, err, err_cap) ||
+      directive(&headers, "script-src", "'self'", policy->script, err,
+                err_cap) ||
+      directive(&headers, "style-src", "'self'", policy->style, err, err_cap) ||
+      directive(&headers, "img-src", "'self'", policy->img, err, err_cap) ||
+      directive(&headers, "frame-src",
+                policy->frame && policy->frame[0] ? NULL : "'none'",
+                policy->frame, err, err_cap) ||
+      (policy->connect && policy->connect[0] &&
+       directive(&headers, "connect-src", "'self'", policy->connect, err,
+                 err_cap)) ||
+      (policy->media && policy->media[0] &&
+       directive(&headers, "media-src", "'self'", policy->media, err,
+                 err_cap)) ||
+      (policy->font && policy->font[0] &&
+       directive(&headers, "font-src", "'self'", policy->font, err, err_cap)) ||
+      directive(&headers, "base-uri", "'self'", NULL, err, err_cap) ||
+      directive(&headers, "form-action", "'self'", NULL, err, err_cap) ||
+      directive(&headers, "frame-ancestors", "'none'", NULL, err, err_cap) ||
+      directive(&headers, "object-src", "'none'", NULL, err, err_cap);
+
   if (bad) {
     out[0] = '\0';
     return -1;
   }
-  add(&o, "\r\n"
-          "Referrer-Policy: strict-origin-when-cross-origin\r\n"
-          "X-Content-Type-Options: nosniff\r\n"
-          "Permissions-Policy: geolocation=(), camera=(), microphone=(), "
-          "payment=(), usb=(), midi=()\r\n"
-          "Cross-Origin-Opener-Policy: same-origin\r\n"
-          "Cross-Origin-Resource-Policy: same-origin\r\n");
-  if (o.over) {
+
+  add(&headers, "\r\n"
+                "Referrer-Policy: strict-origin-when-cross-origin\r\n"
+                "X-Content-Type-Options: nosniff\r\n"
+                "Permissions-Policy: geolocation=(), camera=(), microphone=(), "
+                "payment=(), usb=(), midi=()\r\n"
+                "Cross-Origin-Opener-Policy: same-origin\r\n"
+                "Cross-Origin-Resource-Policy: same-origin\r\n");
+  if (headers.over) {
     snprintf(err, err_cap, "the security headers outgrow %zu bytes", cap);
     if (cap) {
       out[0] = '\0';
     }
+
     return -1;
   }
+
   return 0;
 }

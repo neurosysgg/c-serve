@@ -40,13 +40,13 @@ typedef struct {
   CSERVE_TARPIT *t;
   /* ms the key must still wait (0: none). extend: a request during the
    * wait, which makes it longer by the base step (up to the cap) */
-  long (*waiting)(CSERVE_TARPIT *t, int family, const unsigned char *net,
+  long (*waiting)(CSERVE_TARPIT *tarpit, int family, const unsigned char *net,
                   const char *account, int extend);
   /* a failure counted: the ms its answer is held back */
-  long (*failed)(CSERVE_TARPIT *t, int family, const unsigned char *net,
+  long (*failed)(CSERVE_TARPIT *tarpit, int family, const unsigned char *net,
                  const char *account);
   /* a success: the account's count cleared */
-  void (*passed)(CSERVE_TARPIT *t, int family, const unsigned char *net,
+  void (*passed)(CSERVE_TARPIT *tarpit, int family, const unsigned char *net,
                  const char *account);
 } CSERVE_TARPIT_API;
 
@@ -60,8 +60,8 @@ typedef struct {
  * ms; a test's own), or NULL with why in err */
 CSERVE_TARPIT *cserve_tarpit_new(int entries, long (*now)(void), char *err,
                                  size_t err_cap);
-void cserve_tarpit_free(CSERVE_TARPIT *t);
-/* the API over t */
-CSERVE_TARPIT_API cserve_tarpit_api(CSERVE_TARPIT *t);
+void cserve_tarpit_free(CSERVE_TARPIT *tarpit);
+/* the API over tarpit */
+CSERVE_TARPIT_API cserve_tarpit_api(CSERVE_TARPIT *tarpit);
 
 #endif

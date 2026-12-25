@@ -12,9 +12,9 @@
  * each is pure on strings: a header the request lacks is NULL, and NULL
  * reads as absent everywhere. */
 
-/* whether s (n bytes) is UTF-8: shortest forms, no surrogates, nothing
+/* whether text (len bytes) is UTF-8: shortest forms, no surrogates, nothing
  * past U+10FFFF (mb_check_encoding's) */
-int cserve_utf8_valid(const char *s, size_t n);
+int cserve_utf8_valid(const char *text, size_t len);
 
 /* name's value in a query ("a=1&b=two+words", without the '?'; Input::
  * fromUrlEncoded): '&'-separated pairs, each split at its first '=' (none:
@@ -32,7 +32,7 @@ int cserve_query_get(const char *query, const char *name, char *out, size_t cap,
 int cserve_cookie_get(const char *cookie, const char *name, char *out,
                       size_t cap);
 
-/* which of offered (n primary subtags, lower-case, the default first) an
+/* which of offered (noffered primary subtags, lower-case, the default first) an
  * Accept-Language header prefers (AcceptedLanguages, QualityValue): the
  * primary subtag of each range ("de-AT": "de"), its weight (q=, 1 when
  * not said; one past q's grammar drops the entry), a range said twice
@@ -41,7 +41,7 @@ int cserve_cookie_get(const char *cookie, const char *name, char *out,
  * language wins only when it's worth strictly more: a tie, and a header
  * that's absent or says nothing, is the default (0). */
 int cserve_accept_language(const char *header, const char *const *offered,
-                           int n);
+                           int noffered);
 
 /* whether an If-None-Match header matches a validator (ETag.php):
  * "*" alone matches; otherwise each "..." in it, W/ or not, with a
@@ -51,7 +51,7 @@ int cserve_etag_matches(const char *if_none_match, const char *fingerprint);
 
 /* whether X-Requested-With says XMLHttpRequest, in any case: the SPA's
  * own fetch, which is answered with a fragment */
-int cserve_requested_xhr(const CSERVE_HTTPD_REQ *r);
+int cserve_requested_xhr(const CSERVE_HTTPD_REQ *req);
 
 typedef enum {
   CSERVE_RANGE_NONE,        /* no range, or one this doesn't read: 200 */
@@ -78,10 +78,10 @@ CSERVE_RANGE cserve_range(const char *header, long long size, long long *first,
 int cserve_basic_credentials(const char *authorization, char *user,
                              size_t user_cap, char *pass, size_t pass_cap);
 
-/* s, base64url without padding (RFC 4648 5) and canonical -- the bits
+/* text, base64url without padding (RFC 4648 5) and canonical -- the bits
  * past the last byte zero, no length of 4k+1 -- decoded into out: its
  * bytes, or -1 for anything else or when it doesn't fit in cap. How a
  * browser's binary arrives (WebAuthn's fields, a token). */
-long cserve_b64url_decode(const char *s, unsigned char *out, size_t cap);
+long cserve_b64url_decode(const char *text, unsigned char *out, size_t cap);
 
 #endif

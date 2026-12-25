@@ -49,11 +49,12 @@ enum { P_HEAD, P_BODY, P_PULL, P_END };
  * still queued for the one that left must not land on the new one) */
 enum { K_LISTEN = 1, K_POOL, K_STOP, K_CONN, K_WATCH, K_WAKE };
 #define WATCH_MAX 4
-#define TAG(kind, gen, i)                                                      \
-  ((uint64_t)(kind) << 56 | (uint64_t)((gen) & 0xffffff) << 32 | (uint32_t)(i))
-#define TAG_KIND(t) ((int)((t) >> 56))
-#define TAG_GEN(t) ((unsigned)(((t) >> 32) & 0xffffff))
-#define TAG_INDEX(t) ((int)(uint32_t)(t))
+#define TAG(kind, gen, index)                                                  \
+  ((uint64_t)(kind) << 56 | (uint64_t)((gen) & 0xffffff) << 32 |               \
+   (uint32_t)(index))
+#define TAG_KIND(tag) ((int)((tag) >> 56))
+#define TAG_GEN(tag) ((unsigned)(((tag) >> 32) & 0xffffff))
+#define TAG_INDEX(tag) ((int)(uint32_t)(tag))
 
 typedef struct {
   CSERVE_HEAP_NODE timer; /* first: the heap's node is its connection */
@@ -113,7 +114,7 @@ struct CSERVE_LOOP {
   } ls[LISTEN_MAX];
   int nls;
   struct {
-    void (*fn)(void *ud);
+    void (*fn)(void *ctx);
     void *ud;
   } ws[WATCH_MAX];
   int nws;
@@ -124,20 +125,20 @@ struct CSERVE_LOOP {
 };
 
 /* in loop.c */
-void cserve_loop_wait_for(CSERVE_LOOP *l, CONN *c, uint32_t events);
-void cserve_loop_due(CSERVE_LOOP *l, CONN *c, long ms);
-void cserve_loop_close(CSERVE_LOOP *l, CONN *c);
-void cserve_loop_write(CSERVE_LOOP *l, CONN *c);
-long cserve_loop_recv(CONN *c, char *buf, size_t n);
+void cserve_loop_wait_for(CSERVE_LOOP *loop, CONN *conn, uint32_t events);
+void cserve_loop_due(CSERVE_LOOP *loop, CONN *conn, long ms);
+void cserve_loop_close(CSERVE_LOOP *loop, CONN *conn);
+void cserve_loop_write(CSERVE_LOOP *loop, CONN *conn);
+long cserve_loop_recv(CONN *conn, char *buf, size_t cap);
 
 /* in accept.c */
-void cserve_loop_accept(CSERVE_LOOP *l, int i);
-void cserve_loop_relay(CSERVE_LOOP *l, CONN *c);
-void cserve_loop_rest(CSERVE_LOOP *l, int on);
+void cserve_loop_accept(CSERVE_LOOP *loop, int which);
+void cserve_loop_relay(CSERVE_LOOP *loop, CONN *conn);
+void cserve_loop_rest(CSERVE_LOOP *loop, int on);
 
 /* in stream.c */
-void cserve_loop_stream_read(CSERVE_LOOP *l, CONN *c);
-void cserve_loop_resume(CSERVE_LOOP *l, CONN *c);
-void cserve_loop_on_wake(CSERVE_LOOP *l);
+void cserve_loop_stream_read(CSERVE_LOOP *loop, CONN *conn);
+void cserve_loop_resume(CSERVE_LOOP *loop, CONN *conn);
+void cserve_loop_on_wake(CSERVE_LOOP *loop);
 
 #endif

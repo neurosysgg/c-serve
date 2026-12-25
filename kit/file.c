@@ -18,83 +18,101 @@ typedef struct {
 
 /* the range out, a block at a time: -1 when the file gives fewer bytes
  * than were promised (it shrank) */
-static long part_pull(void *ud, char *buf, size_t cap) {
-  PART *p = ud;
-  if (p->left <= 0) {
+static long part_pull(void *ctx, char *buf, size_t cap) {
+  PART *part = ctx;
+  if (part->left <= 0) {
     return 0;
   }
-  size_t want = p->left < (long long)cap ? (size_t)p->left : cap;
-  ssize_t got = pread(p->fd, buf, want, (off_t)p->at);
+
+  size_t want = part->left < (long long)cap ? (size_t)part->left : cap;
+  ssize_t got = pread(part->fd, buf, want, (off_t)part->at);
+
   if (got <= 0) {
     return -1;
   }
-  p->at += got;
-  p->left -= got;
+
+  part->at += got;
+  part->left -= got;
   return (long)got;
 }
 
-static void part_done(void *ud) {
-  PART *p = ud;
-  close(p->fd);
-  free(p);
+static void part_done(void *ctx) {
+  PART *part = ctx;
+  close(part->fd);
+  free(part);
 }
 
-int cserve_file_reply(const CSERVE_HTTPD_REQ *r, const char *path,
-                      const char *type, CSERVE_HTTPD_REPLY *rep) {
+int cserve_file_reply(const CSERVE_HTTPD_REQ *req, const char *path,
+                      const char *type, CSERVE_HTTPD_REPLY *reply) {
   int fd = open(path, O_RDONLY | O_CLOEXEC);
   struct stat st;
+
   if (fd < 0) {
     return -1;
   }
+
   if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
     close(fd);
     return -1;
   }
-  long long size = st.st_size, first = 0, last = size - 1;
+
+  long long size = st.st_size;
+  long long first = 0;
+  long long last = size - 1;
   /* Range is a GET's alone (Request::range()) */
   CSERVE_RANGE range =
-      strcmp(r->method, "GET") == 0
-          ? cserve_range(cserve_httpd_header(r, "Range"), size, &first, &last)
+      strcmp(req->method, "GET") == 0
+          ? cserve_range(cserve_httpd_header(req, "Range"), size, &first, &last)
           : CSERVE_RANGE_NONE;
   long long length = range == CSERVE_RANGE_PARTIAL       ? last - first + 1
                      : range == CSERVE_RANGE_UNSATISFIED ? 0
                                                          : size;
   char value[80];
+
   if (range == CSERVE_RANGE_PARTIAL) {
     snprintf(value, sizeof value, "bytes %lld-%lld/%lld", first, last, size);
-  } else {
+  }
+
+  else {
     snprintf(value, sizeof value, "bytes */%lld", size);
   }
-  if (cserve_header(rep, CSERVE_H_ACCEPT_RANGES, "bytes") != 0 ||
-      cserve_header(rep, CSERVE_H_CACHE_CONTROL,
+
+  if (cserve_header(reply, CSERVE_H_ACCEPT_RANGES, "bytes") != 0 ||
+      cserve_header(reply, CSERVE_H_CACHE_CONTROL,
                     cserve_cache_value(CSERVE_CACHE_NO_STORE)) != 0 ||
       (range != CSERVE_RANGE_NONE &&
-       cserve_header(rep, CSERVE_H_CONTENT_RANGE, value) != 0)) {
+       cserve_header(reply, CSERVE_H_CONTENT_RANGE, value) != 0)) {
     close(fd);
-    rep->headers[0] = '\0';
-    cserve_httpd_text(rep, 500, "text/plain; charset=utf-8", "", 0);
+    reply->headers[0] = '\0';
+    cserve_httpd_text(reply, 500, "text/plain; charset=utf-8", "", 0);
+
     return -1;
   }
+
   int status = range == CSERVE_RANGE_PARTIAL       ? 206
                : range == CSERVE_RANGE_UNSATISFIED ? 416
                                                    : 200;
-  PART *p = length > 0 ? malloc(sizeof *p) : NULL;
-  if (!p) {
+  PART *part = length > 0 ? malloc(sizeof *part) : NULL;
+
+  if (!part) {
     close(fd);
     if (length > 0) {
-      rep->headers[0] = '\0';
-      cserve_httpd_text(rep, 500, "text/plain; charset=utf-8", "", 0);
+      reply->headers[0] = '\0';
+      cserve_httpd_text(reply, 500, "text/plain; charset=utf-8", "", 0);
       return -1;
     }
-    cserve_httpd_text(rep, status, type, "", 0);
+
+    cserve_httpd_text(reply, status, type, "", 0);
     return 0;
   }
-  *p = (PART){fd, first, length};
-  rep->status = status;
-  rep->type = type;
-  rep->pull = part_pull;
-  rep->done = part_done;
-  rep->pull_ud = p;
-  rep->stream_length = length;
+
+  *part = (PART){fd, first, length};
+  reply->status = status;
+  reply->type = type;
+  reply->pull = part_pull;
+  reply->done = part_done;
+  reply->pull_ud = part;
+  reply->stream_length = length;
+
   return 0;
 }

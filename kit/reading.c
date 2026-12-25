@@ -6,263 +6,330 @@
 #include <strings.h>
 
 /* PHP's trim(): what it takes off both ends by default */
-static int trimmed(unsigned char c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\0' ||
-         c == '\v';
+static int trimmed(unsigned char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\0' ||
+         ch == '\v';
 }
 
-/* [*s, *e) with trim()'s characters off both ends */
-static void trim(const char **s, const char **e) {
-  while (*s < *e && trimmed((unsigned char)**s)) {
-    (*s)++;
+/* [*from, *to) with trim()'s characters off both ends */
+static void trim(const char **from, const char **to) {
+  while (*from < *to && trimmed((unsigned char)**from)) {
+    (*from)++;
   }
-  while (*e > *s && trimmed((unsigned char)(*e)[-1])) {
-    (*e)--;
+
+  while (*to > *from && trimmed((unsigned char)(*to)[-1])) {
+    (*to)--;
   }
 }
 
-static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+static int lower(int ch) { return ch >= 'A' && ch <= 'Z' ? ch + 32 : ch; }
 
-static int digit(int c) { return c >= '0' && c <= '9'; }
+static int digit(int ch) { return ch >= '0' && ch <= '9'; }
 
-int cserve_utf8_valid(const char *s, size_t n) {
-  const unsigned char *p = (const unsigned char *)s, *e = p + n;
-  while (p < e) {
-    unsigned c = *p;
-    if (c < 0x80) {
-      p++;
+int cserve_utf8_valid(const char *text, size_t len) {
+  const unsigned char *cur = (const unsigned char *)text;
+  const unsigned char *end = cur + len;
+
+  while (cur < end) {
+    unsigned lead = *cur;
+    if (lead < 0x80) {
+      cur++;
       continue;
     }
-    size_t k = c >= 0xC2 && c <= 0xDF   ? 2
-               : c >= 0xE0 && c <= 0xEF ? 3
-               : c >= 0xF0 && c <= 0xF4 ? 4
-                                        : 0;
-    if (!k || (size_t)(e - p) < k) {
+
+    size_t char_len = lead >= 0xC2 && lead <= 0xDF   ? 2
+                      : lead >= 0xE0 && lead <= 0xEF ? 3
+                      : lead >= 0xF0 && lead <= 0xF4 ? 4
+                                                     : 0;
+    if (!char_len || (size_t)(end - cur) < char_len) {
       return 0;
     }
-    for (size_t i = 1; i < k; i++) {
-      if ((p[i] & 0xC0) != 0x80) {
+
+    for (size_t i = 1; i < char_len; i++) {
+      if ((cur[i] & 0xC0) != 0x80) {
         return 0;
       }
     }
+
     /* the second byte's range is what rules out overlong forms, the
      * surrogates and what's past U+10FFFF */
-    if ((c == 0xE0 && p[1] < 0xA0) || (c == 0xED && p[1] > 0x9F) ||
-        (c == 0xF0 && p[1] < 0x90) || (c == 0xF4 && p[1] > 0x8F)) {
+    if ((lead == 0xE0 && cur[1] < 0xA0) || (lead == 0xED && cur[1] > 0x9F) ||
+        (lead == 0xF0 && cur[1] < 0x90) || (lead == 0xF4 && cur[1] > 0x8F)) {
       return 0;
     }
-    p += k;
+
+    cur += char_len;
   }
+
   return 1;
 }
 
-static int hex(int c) {
-  return digit(c)                             ? c - '0'
-         : lower(c) >= 'a' && lower(c) <= 'f' ? lower(c) - 'a' + 10
-                                              : -1;
+static int hex(int ch) {
+  return digit(ch)                              ? ch - '0'
+         : lower(ch) >= 'a' && lower(ch) <= 'f' ? lower(ch) - 'a' + 10
+                                                : -1;
 }
 
-/* [s, e) decoded into out (cap bytes, NUL-terminated): its length, or -1
+/* [from, to) decoded into out (cap bytes, NUL-terminated): its length, or -1
  * if it doesn't fit. rawurldecode(str_replace('+', ' ', ...)) */
-static long decode(const char *s, const char *e, char *out, size_t cap) {
-  size_t n = 0;
-  for (const char *p = s; p < e; p++) {
-    int c = (unsigned char)*p;
-    if (c == '+') {
-      c = ' ';
-    } else if (c == '%' && e - p >= 3 && hex(p[1]) >= 0 && hex(p[2]) >= 0) {
-      c = hex(p[1]) * 16 + hex(p[2]);
-      p += 2;
+static long decode(const char *from, const char *to, char *out, size_t cap) {
+  size_t out_len = 0;
+  for (const char *cur = from; cur < to; cur++) {
+    int ch = (unsigned char)*cur;
+    if (ch == '+') {
+      ch = ' ';
     }
-    if (n + 1 >= cap) {
+
+    else if (ch == '%' && to - cur >= 3 && hex(cur[1]) >= 0 &&
+             hex(cur[2]) >= 0) {
+      ch = hex(cur[1]) * 16 + hex(cur[2]);
+      cur += 2;
+    }
+
+    if (out_len + 1 >= cap) {
       return -1;
     }
-    out[n++] = (char)c;
+
+    out[out_len++] = (char)ch;
   }
-  out[n] = '\0';
-  return (long)n;
+
+  out[out_len] = '\0';
+  return (long)out_len;
 }
 
 int cserve_query_get(const char *query, const char *name, char *out, size_t cap,
                      char *err, size_t err_cap) {
-  char nbuf[4096], vbuf[4096];
+  char name_buf[4096];
+  char value_buf[4096];
   int found = 0;
+
   if (cap) {
     out[0] = '\0';
   }
-  for (const char *p = query ? query : ""; *p;) {
-    const char *end = p + strcspn(p, "&");
-    if (end > p) {
-      const char *eq = memchr(p, '=', (size_t)(end - p));
-      const char *ne = eq ? eq : end, *vs = eq ? eq + 1 : end;
-      long nl = decode(p, ne, nbuf, sizeof nbuf);
-      long vl = decode(vs, end, vbuf, sizeof vbuf);
-      if (nl < 0 || vl < 0) {
+
+  for (const char *cur = query ? query : ""; *cur;) {
+    const char *end = cur + strcspn(cur, "&");
+    if (end > cur) {
+      const char *equals = memchr(cur, '=', (size_t)(end - cur));
+      const char *name_end = equals ? equals : end;
+      const char *value_begin = equals ? equals + 1 : end;
+      long name_len = decode(cur, name_end, name_buf, sizeof name_buf);
+      long value_len = decode(value_begin, end, value_buf, sizeof value_buf);
+
+      if (name_len < 0 || value_len < 0) {
         snprintf(err, err_cap, "a query parameter too long to read");
         return -1;
       }
-      if (!cserve_utf8_valid(nbuf, (size_t)nl) ||
-          !cserve_utf8_valid(vbuf, (size_t)vl)) {
+
+      if (!cserve_utf8_valid(name_buf, (size_t)name_len) ||
+          !cserve_utf8_valid(value_buf, (size_t)value_len)) {
         snprintf(err, err_cap, "something sent does not decode to UTF-8");
         return -1;
       }
-      if ((size_t)nl == strlen(name) && !memcmp(nbuf, name, (size_t)nl)) {
+
+      if ((size_t)name_len == strlen(name) &&
+          !memcmp(name_buf, name, (size_t)name_len)) {
         if (found) {
           snprintf(err, err_cap, "'%s' was sent more than once", name);
           return -1;
         }
-        if ((size_t)vl >= cap) {
+
+        if ((size_t)value_len >= cap) {
           snprintf(err, err_cap, "'%s' is too long", name);
           return -1;
         }
-        memcpy(out, vbuf, (size_t)vl + 1);
+
+        memcpy(out, value_buf, (size_t)value_len + 1);
         found = 1;
       }
     }
-    p = *end ? end + 1 : end;
+
+    cur = *end ? end + 1 : end;
   }
+
   return found ? 0 : 1;
 }
 
 int cserve_cookie_get(const char *cookie, const char *name, char *out,
                       size_t cap) {
   size_t name_len = strlen(name);
-  for (const char *p = cookie ? cookie : "";;) {
-    const char *end = p + strcspn(p, ";");
-    const char *eq = memchr(p, '=', (size_t)(end - p));
-    if (eq) {
-      const char *ns = p, *ne = eq;
-      trim(&ns, &ne);
-      if ((size_t)(ne - ns) == name_len && !memcmp(ns, name, name_len)) {
-        const char *vs = eq + 1, *ve = end;
-        trim(&vs, &ve);
-        if (ve - vs >= 2 && *vs == '"' && ve[-1] == '"') {
-          vs++;
-          ve--;
+  for (const char *cur = cookie ? cookie : "";;) {
+    const char *end = cur + strcspn(cur, ";");
+    const char *equals = memchr(cur, '=', (size_t)(end - cur));
+
+    if (equals) {
+      const char *name_begin = cur;
+      const char *name_end = equals;
+
+      trim(&name_begin, &name_end);
+      if ((size_t)(name_end - name_begin) == name_len &&
+          !memcmp(name_begin, name, name_len)) {
+        const char *value_begin = equals + 1;
+        const char *value_end = end;
+
+        trim(&value_begin, &value_end);
+        if (value_end - value_begin >= 2 && *value_begin == '"' &&
+            value_end[-1] == '"') {
+          value_begin++;
+          value_end--;
         }
-        if ((size_t)(ve - vs) >= cap) {
+
+        if ((size_t)(value_end - value_begin) >= cap) {
           return -1;
         }
-        memcpy(out, vs, (size_t)(ve - vs));
-        out[ve - vs] = '\0';
+
+        memcpy(out, value_begin, (size_t)(value_end - value_begin));
+        out[value_end - value_begin] = '\0';
         return 0;
       }
     }
+
     if (!*end) {
       return 1;
     }
-    p = end + 1;
+
+    cur = end + 1;
   }
 }
 
 /* a weight's text (spaces gone, lower-cased) in thousandths, or -1 past
  * QualityValue's grammar: 0, 0.d{0,3}, 1, 1.0{0,3} */
-static int weight(const char *s, size_t n) {
-  if (!n || (s[0] != '0' && s[0] != '1')) {
+static int weight(const char *text, size_t len) {
+  if (!len || (text[0] != '0' && text[0] != '1')) {
     return -1;
   }
-  int w = (s[0] - '0') * 1000;
-  if (n == 1) {
-    return w;
+
+  int thousandths = (text[0] - '0') * 1000;
+  if (len == 1) {
+    return thousandths;
   }
-  if (s[1] != '.' || n > 5) {
+
+  if (text[1] != '.' || len > 5) {
     return -1;
   }
+
   int scale = 100;
-  for (size_t i = 2; i < n; i++, scale /= 10) {
-    if (!digit(s[i]) || (s[0] == '1' && s[i] != '0')) {
+  for (size_t i = 2; i < len; i++, scale /= 10) {
+    if (!digit(text[i]) || (text[0] == '1' && text[i] != '0')) {
       return -1;
     }
-    w += (s[i] - '0') * scale;
+
+    thousandths += (text[i] - '0') * scale;
   }
-  return w;
+
+  return thousandths;
 }
 
-/* an entry's parameters [s, e) (each after a ';'): its weight in
+/* an entry's parameters [from, to) (each after a ';'): its weight in
  * thousandths, 1000 when none says, -1 when one past the grammar does --
  * the last q= said is the one that counts */
-static int entry_weight(const char *s, const char *e) {
-  int w = 1000;
-  while (s < e) {
-    const char *pe = memchr(s, ';', (size_t)(e - s));
-    pe = pe ? pe : e;
+static int entry_weight(const char *from, const char *to) {
+  int thousandths = 1000;
+  while (from < to) {
+    const char *param_end = memchr(from, ';', (size_t)(to - from));
+    param_end = param_end ? param_end : to;
     char buf[64];
-    size_t n = 0;
+    size_t len = 0;
     int whole = 1;
-    for (const char *p = s; p < pe; p++) {
-      if (*p == ' ') {
+
+    for (const char *cur = from; cur < param_end; cur++) {
+      if (*cur == ' ') {
         continue;
       }
-      if (n < sizeof buf) {
-        buf[n++] = (char)lower((unsigned char)*p);
-      } else {
+
+      if (len < sizeof buf) {
+        buf[len++] = (char)lower((unsigned char)*cur);
+      }
+
+      else {
         whole = 0;
       }
     }
-    if (n >= 2 && buf[0] == 'q' && buf[1] == '=') {
-      int q = whole ? weight(buf + 2, n - 2) : -1;
-      if (q < 0) {
+
+    if (len >= 2 && buf[0] == 'q' && buf[1] == '=') {
+      int given = whole ? weight(buf + 2, len - 2) : -1;
+      if (given < 0) {
         return -1;
       }
-      w = q;
+
+      thousandths = given;
     }
-    s = pe < e ? pe + 1 : e;
+
+    from = param_end < to ? param_end + 1 : to;
   }
-  return w;
+
+  return thousandths;
 }
 
 #define OFFERED_MAX 16
 
 int cserve_accept_language(const char *header, const char *const *offered,
-                           int n) {
+                           int noffered) {
   /* what each offered language and "*" are worth: -1 not named */
   int worth[OFFERED_MAX + 1];
-  n = n > OFFERED_MAX ? OFFERED_MAX : n;
-  for (int i = 0; i <= n; i++) {
+  noffered = noffered > OFFERED_MAX ? OFFERED_MAX : noffered;
+
+  for (int i = 0; i <= noffered; i++) {
     worth[i] = -1;
   }
-  for (const char *p = header ? header : "";;) {
-    const char *end = p + strcspn(p, ",");
-    const char *semi = memchr(p, ';', (size_t)(end - p));
-    const char *rs = p, *re = semi ? semi : end;
-    trim(&rs, &re);
-    int q = entry_weight(semi ? semi + 1 : end, end);
+
+  for (const char *entry = header ? header : "";;) {
+    const char *end = entry + strcspn(entry, ",");
+    const char *semi = memchr(entry, ';', (size_t)(end - entry));
+    const char *range_begin = entry;
+    const char *range_end = semi ? semi : end;
+    trim(&range_begin, &range_end);
+    int quality = entry_weight(semi ? semi + 1 : end, end);
     /* the primary subtag: "*", or 1-8 letters */
-    const char *pe = memchr(rs, '-', (size_t)(re - rs));
-    pe = pe ? pe : re;
-    size_t len = (size_t)(pe - rs);
-    int ok = q >= 0 && re > rs && len >= 1 && len <= 8;
-    for (const char *c = rs; ok && c < pe; c++) {
-      int l = lower((unsigned char)*c);
-      ok = (l >= 'a' && l <= 'z') || (len == 1 && l == '*');
+    const char *primary_end =
+        memchr(range_begin, '-', (size_t)(range_end - range_begin));
+    primary_end = primary_end ? primary_end : range_end;
+    size_t len = (size_t)(primary_end - range_begin);
+    int ok = quality >= 0 && range_end > range_begin && len >= 1 && len <= 8;
+
+    for (const char *cur = range_begin; ok && cur < primary_end; cur++) {
+      int ch = lower((unsigned char)*cur);
+      ok = (ch >= 'a' && ch <= 'z') || (len == 1 && ch == '*');
     }
+
     if (ok) {
       int slot = -1;
-      if (len == 1 && *rs == '*') {
-        slot = n;
+      if (len == 1 && *range_begin == '*') {
+        slot = noffered;
       }
-      for (int i = 0; i < n && slot < 0; i++) {
-        if (strlen(offered[i]) == len && !strncasecmp(offered[i], rs, len)) {
+
+      for (int i = 0; i < noffered && slot < 0; i++) {
+        if (strlen(offered[i]) == len &&
+            !strncasecmp(offered[i], range_begin, len)) {
           slot = i;
         }
       }
-      if (slot >= 0 && q > worth[slot]) {
-        worth[slot] = q;
+
+      if (slot >= 0 && quality > worth[slot]) {
+        worth[slot] = quality;
       }
     }
+
     if (!*end) {
       break;
     }
-    p = end + 1;
+
+    entry = end + 1;
   }
-  int best = 0, best_worth = 0;
-  for (int i = 0; i < n; i++) {
-    int w = worth[i] >= 0 ? worth[i] : worth[n] >= 0 ? worth[n] : 0;
-    if (w > best_worth) {
+
+  int best = 0;
+  int best_worth = 0;
+
+  for (int i = 0; i < noffered; i++) {
+    int value = worth[i] >= 0          ? worth[i]
+                : worth[noffered] >= 0 ? worth[noffered]
+                                       : 0;
+    if (value > best_worth) {
       best = i;
-      best_worth = w;
+      best_worth = value;
     }
   }
+
   return best;
 }
 
@@ -270,51 +337,66 @@ int cserve_etag_matches(const char *if_none_match, const char *fingerprint) {
   if (!if_none_match) {
     return 0;
   }
-  const char *s = if_none_match, *e = s + strlen(s);
-  trim(&s, &e);
-  if (e - s == 1 && *s == '*') {
+
+  const char *from = if_none_match;
+  const char *to = from + strlen(from);
+
+  trim(&from, &to);
+  if (to - from == 1 && *from == '*') {
     return 1;
   }
+
   static const char *const SUFFIX[] = {"-gzip", "-br", "-deflate"};
-  size_t fl = strlen(fingerprint);
-  for (const char *p = if_none_match; (p = strchr(p, '"'));) {
-    const char *open = p + 1, *close = strchr(open, '"');
+  size_t fingerprint_len = strlen(fingerprint);
+
+  for (const char *cur = if_none_match; (cur = strchr(cur, '"'));) {
+    const char *open = cur + 1;
+    const char *close = strchr(open, '"');
+
     if (!close) {
       break;
     }
-    size_t n = (size_t)(close - open);
+
+    size_t tag_len = (size_t)(close - open);
     for (size_t i = 0; i < sizeof SUFFIX / sizeof *SUFFIX; i++) {
-      size_t sl = strlen(SUFFIX[i]);
-      if (n >= sl && !memcmp(close - sl, SUFFIX[i], sl)) {
-        n -= sl;
+      size_t suffix_len = strlen(SUFFIX[i]);
+      if (tag_len >= suffix_len &&
+          !memcmp(close - suffix_len, SUFFIX[i], suffix_len)) {
+        tag_len -= suffix_len;
         break;
       }
     }
-    if (n == fl && !memcmp(open, fingerprint, fl)) {
+
+    if (tag_len == fingerprint_len &&
+        !memcmp(open, fingerprint, fingerprint_len)) {
       return 1;
     }
-    p = close + 1;
+
+    cur = close + 1;
   }
+
   return 0;
 }
 
-int cserve_requested_xhr(const CSERVE_HTTPD_REQ *r) {
-  const char *v = cserve_httpd_header(r, "X-Requested-With");
-  return v && !strcasecmp(v, "XMLHttpRequest");
+int cserve_requested_xhr(const CSERVE_HTTPD_REQ *req) {
+  const char *value = cserve_httpd_header(req, "X-Requested-With");
+  return value && !strcasecmp(value, "XMLHttpRequest");
 }
 
-/* the digits at *p as a number, *p moved past them: 0, or -1 past what a
+/* the digits at *cur as a number, *cur moved past them: 0, or -1 past what a
  * long long holds (PHP's 0 + "..." turning into a float) */
-static int number(const char **p, const char *e, long long *out) {
-  long long v = 0;
-  for (; *p < e && digit(**p); (*p)++) {
-    int d = **p - '0';
-    if (v > (LLONG_MAX - d) / 10) {
+static int number(const char **cur, const char *end, long long *out) {
+  long long value = 0;
+  for (; *cur < end && digit(**cur); (*cur)++) {
+    int last = **cur - '0';
+    if (value > (LLONG_MAX - last) / 10) {
       return -1;
     }
-    v = v * 10 + d;
+
+    value = value * 10 + last;
   }
-  *out = v;
+
+  *out = value;
   return 0;
 }
 
@@ -323,105 +405,133 @@ CSERVE_RANGE cserve_range(const char *header, long long size, long long *first,
   if (!header) {
     return CSERVE_RANGE_NONE;
   }
-  const char *s = header, *e = s + strlen(s);
-  trim(&s, &e);
-  if (e - s < 6 || strncasecmp(s, "bytes=", 6)) {
+
+  const char *cur = header;
+  const char *end = cur + strlen(cur);
+
+  trim(&cur, &end);
+  if (end - cur < 6 || strncasecmp(cur, "bytes=", 6)) {
     return CSERVE_RANGE_NONE;
   }
-  s += 6;
-  long long a, b;
-  if (s < e && *s == '-') {
-    const char *d = ++s;
-    if (number(&s, e, &a) != 0 || s == d || s != e) {
+
+  cur += 6;
+  long long from;
+  long long to;
+
+  if (cur < end && *cur == '-') {
+    const char *digits_begin = ++cur;
+    if (number(&cur, end, &from) != 0 || cur == digits_begin || cur != end) {
       return CSERVE_RANGE_NONE;
     }
-    if (a == 0) {
+
+    if (from == 0) {
       return CSERVE_RANGE_UNSATISFIED;
     }
+
     if (size == 0) {
       return CSERVE_RANGE_NONE;
     }
-    *first = size - a > 0 ? size - a : 0;
+
+    *first = size - from > 0 ? size - from : 0;
     *last = size - 1;
     return CSERVE_RANGE_PARTIAL;
   }
-  const char *d = s;
-  if (number(&s, e, &a) != 0 || s == d || s == e || *s++ != '-') {
+
+  const char *digits_begin = cur;
+  if (number(&cur, end, &from) != 0 || cur == digits_begin || cur == end ||
+      *cur++ != '-') {
     return CSERVE_RANGE_NONE;
   }
-  d = s;
-  if (number(&s, e, &b) != 0 || s != e) {
+
+  digits_begin = cur;
+  if (number(&cur, end, &to) != 0 || cur != end) {
     return CSERVE_RANGE_NONE;
   }
-  int open = s == d;
-  if (!open && b < a) {
+
+  int open = cur == digits_begin;
+  if (!open && to < from) {
     return CSERVE_RANGE_NONE;
   }
-  b = open || b > size - 1 ? size - 1 : b;
-  if (a > b || a >= size || size <= 0) {
+
+  to = open || to > size - 1 ? size - 1 : to;
+  if (from > to || from >= size || size <= 0) {
     return CSERVE_RANGE_UNSATISFIED;
   }
-  *first = a;
-  *last = b;
+
+  *first = from;
+  *last = to;
   return CSERVE_RANGE_PARTIAL;
 }
 
 /* a base64 digit's value, -1 for the whitespace strict base64_decode()
  * steps over, -2 for anything else */
-static int b64(unsigned char c) {
-  if (c >= 'A' && c <= 'Z') {
-    return c - 'A';
+static int b64(unsigned char ch) {
+  if (ch >= 'A' && ch <= 'Z') {
+    return ch - 'A';
   }
-  if (c >= 'a' && c <= 'z') {
-    return c - 'a' + 26;
+
+  if (ch >= 'a' && ch <= 'z') {
+    return ch - 'a' + 26;
   }
-  if (c >= '0' && c <= '9') {
-    return c - '0' + 52;
+
+  if (ch >= '0' && ch <= '9') {
+    return ch - '0' + 52;
   }
-  if (c == '+' || c == '/') {
-    return c == '+' ? 62 : 63;
+
+  if (ch == '+' || ch == '/') {
+    return ch == '+' ? 62 : 63;
   }
-  return c == ' ' || c == '\t' || c == '\n' || c == '\r' ? -1 : -2;
+
+  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' ? -1 : -2;
 }
 
-/* s[0, n) through base64_decode($s, true) into out (n bytes hold it):
+/* text[0, len) through base64_decode($s, true) into out (len bytes hold it):
  * its length, or -1 where PHP answers false */
-static long b64_strict(const char *s, size_t n, unsigned char *out) {
-  size_t i = 0, pad = 0, j = 0;
-  for (size_t k = 0; k < n; k++) {
-    if (s[k] == '=') {
+static long b64_strict(const char *text, size_t len, unsigned char *out) {
+  size_t nsymbols = 0;
+  size_t pad = 0;
+  size_t out_len = 0;
+
+  for (size_t k = 0; k < len; k++) {
+    if (text[k] == '=') {
       pad++;
       continue;
     }
-    int v = b64((unsigned char)s[k]);
-    if (v == -1) {
+
+    int value = b64((unsigned char)text[k]);
+    if (value == -1) {
       continue;
     }
-    if (v == -2 || pad) {
+
+    if (value == -2 || pad) {
       return -1;
     }
-    switch (i % 4) {
+
+    switch (nsymbols % 4) {
     case 0:
-      out[j] = (unsigned char)(v << 2);
+      out[out_len] = (unsigned char)(value << 2);
       break;
     case 1:
-      out[j++] |= (unsigned char)(v >> 4);
-      out[j] = (unsigned char)((v & 0x0f) << 4);
+      out[out_len++] |= (unsigned char)(value >> 4);
+      out[out_len] = (unsigned char)((value & 0x0f) << 4);
       break;
     case 2:
-      out[j++] |= (unsigned char)(v >> 2);
-      out[j] = (unsigned char)((v & 0x03) << 6);
+      out[out_len++] |= (unsigned char)(value >> 2);
+      out[out_len] = (unsigned char)((value & 0x03) << 6);
       break;
     default:
-      out[j++] |= (unsigned char)v;
+      out[out_len++] |= (unsigned char)value;
       break;
     }
-    i++;
+
+    nsymbols++;
   }
-  if (i % 4 == 1 || (pad && (pad > 2 || (i + pad) % 4 != 0))) {
+
+  if (nsymbols % 4 == 1 || (pad && (pad > 2 || (nsymbols + pad) % 4 != 0))) {
     return -1;
   }
-  return (long)j;
+
+  return (long)out_len;
 }
 
 int cserve_basic_credentials(const char *authorization, char *user,
@@ -430,63 +540,81 @@ int cserve_basic_credentials(const char *authorization, char *user,
   if (!authorization || strncasecmp(authorization, "basic ", 6) != 0) {
     return 1;
   }
-  const char *s = authorization + 5;
-  while (*s == ' ') {
-    s++;
+
+  const char *encoded = authorization + 5;
+  while (*encoded == ' ') {
+    encoded++;
   }
-  size_t n = strlen(s);
+
+  size_t encoded_len = strlen(encoded);
   unsigned char buf[1024];
-  if (n > sizeof buf) {
+
+  if (encoded_len > sizeof buf) {
     return 1;
   }
-  long len = b64_strict(s, n, buf);
+
+  long len = b64_strict(encoded, encoded_len, buf);
   if (len < 0 || memchr(buf, '\0', (size_t)len)) {
     return 1;
   }
+
   const unsigned char *colon = memchr(buf, ':', (size_t)len);
-  size_t ul = colon ? (size_t)(colon - buf) : (size_t)len;
-  size_t pl = colon ? (size_t)len - ul - 1 : 0;
-  if (ul >= user_cap || pl >= pass_cap) {
+  size_t user_len = colon ? (size_t)(colon - buf) : (size_t)len;
+  size_t pass_len = colon ? (size_t)len - user_len - 1 : 0;
+
+  if (user_len >= user_cap || pass_len >= pass_cap) {
     return 1;
   }
-  memcpy(user, buf, ul);
-  user[ul] = '\0';
-  memcpy(pass, colon ? colon + 1 : buf, pl);
-  pass[pl] = '\0';
+
+  memcpy(user, buf, user_len);
+  user[user_len] = '\0';
+  memcpy(pass, colon ? colon + 1 : buf, pass_len);
+  pass[pass_len] = '\0';
+
   return 0;
 }
 
-long cserve_b64url_decode(const char *s, unsigned char *out, size_t cap) {
-  size_t n = strlen(s), o = 0;
-  if (n % 4 == 1) {
+long cserve_b64url_decode(const char *text, unsigned char *out, size_t cap) {
+  size_t len = strlen(text);
+  size_t out_len = 0;
+
+  if (len % 4 == 1) {
     return -1;
   }
-  unsigned acc = 0;
+
+  unsigned pending = 0;
   int bits = 0;
-  for (size_t i = 0; i < n; i++) {
-    char c = s[i];
-    int v = c >= 'A' && c <= 'Z'   ? c - 'A'
-            : c >= 'a' && c <= 'z' ? c - 'a' + 26
-            : c >= '0' && c <= '9' ? c - '0' + 52
-            : c == '-'             ? 62
-            : c == '_'             ? 63
-                                   : -1;
-    if (v < 0) {
+
+  for (size_t i = 0; i < len; i++) {
+    char ch = text[i];
+    int value = ch >= 'A' && ch <= 'Z'   ? ch - 'A'
+                : ch >= 'a' && ch <= 'z' ? ch - 'a' + 26
+                : ch >= '0' && ch <= '9' ? ch - '0' + 52
+                : ch == '-'              ? 62
+                : ch == '_'              ? 63
+                                         : -1;
+
+    if (value < 0) {
       return -1;
     }
-    acc = (acc << 6 | (unsigned)v) & 0xffffff;
+
+    pending = (pending << 6 | (unsigned)value) & 0xffffff;
     bits += 6;
+
     if (bits >= 8) {
       bits -= 8;
-      if (o == cap) {
+      if (out_len == cap) {
         return -1;
       }
-      out[o++] = (unsigned char)(acc >> bits);
+
+      out[out_len++] = (unsigned char)(pending >> bits);
     }
   }
+
   /* what's left over must be zero bits: one spelling per value */
-  if (bits && (acc & ((1u << bits) - 1))) {
+  if (bits && (pending & ((1u << bits) - 1))) {
     return -1;
   }
-  return (long)o;
+
+  return (long)out_len;
 }

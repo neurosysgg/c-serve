@@ -104,10 +104,11 @@
   X(data_no_spa, "data-no-spa", 0)                                             \
   X(data_language_bound, "data-language-bound", 0)
 
-#define CSERVE_HTML_TAG_DECL(t, f) extern const CSERVE_TAG cserve_tag_##t;
+#define CSERVE_HTML_TAG_DECL(name, flags)                                      \
+  extern const CSERVE_TAG cserve_tag_##name;
 CSERVE_HTML_TAGS(CSERVE_HTML_TAG_DECL)
 #undef CSERVE_HTML_TAG_DECL
-#define CSERVE_HTML_ATTR_DECL(id, n, u)                                        \
+#define CSERVE_HTML_ATTR_DECL(id, name, is_url)                                \
   extern const CSERVE_ATTR cserve_attr_##id;
 CSERVE_HTML_ATTRS(CSERVE_HTML_ATTR_DECL)
 #undef CSERVE_HTML_ATTR_DECL
