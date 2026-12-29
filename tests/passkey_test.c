@@ -292,6 +292,14 @@ static void test_client_data(void) {
                                  sizeof err) == 0,
       "client data: crossOrigin false and fields it doesn't "
       "know taken");
+  /* compared as JSON reads it, not as it's spelled: "\/" is a "/" */
+  len = client_data(client_json, sizeof client_json, "webauthn.get", CHALLENGE,
+                    "https:\\//chat.test", NULL);
+  CSERVE_TEST_ASSERT(
+      cserve_passkey_client_data((const unsigned char *)client_json, len,
+                                 "webauthn.get", CHALLENGE, RP.origin, err,
+                                 sizeof err) == 0,
+      "client data: the origin with an escaped slash taken");
   CSERVE_TEST_ASSERT(cserve_passkey_client_data(
                          (const unsigned char *)"{\0}", 3, "webauthn.get",
                          CHALLENGE, RP.origin, err, sizeof err) != 0,
