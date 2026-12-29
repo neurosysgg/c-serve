@@ -297,7 +297,9 @@ static void registration(const uint8_t *data, size_t size) {
 }
 
 static void sse(const uint8_t *data, size_t size) {
-  char out[8192];
+  /* room for the 2000 bytes checked below, were each a newline: a "data: "
+   * line of its own, 7 bytes */
+  char out[16384];
   long len =
       cserve_sse_event(out, sizeof out, 3, "message", (const char *)data, size);
 
