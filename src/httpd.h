@@ -75,6 +75,21 @@ int cserve_httpd_frame(CSERVE_HTTPD_FRAME *frame, const char *buf, size_t len,
 
 /* header name's value (case-insensitive name, the first one), or NULL */
 const char *cserve_httpd_header(const CSERVE_HTTPD_REQ *req, const char *name);
+typedef enum {
+  CSERVE_RANGE_NONE,        /* no range, or one this doesn't read: 200 */
+  CSERVE_RANGE_PARTIAL,     /* first..last, both inside the file: 206 */
+  CSERVE_RANGE_UNSATISFIED, /* well formed, the file too short: 416 */
+} CSERVE_RANGE;
+
+/* a Range header against a file of size bytes (ByteRange.php): one
+ * range, "bytes=a-b", "bytes=a-" or "bytes=-n" (the last n), any case;
+ * a list, anything malformed, a number past what a long long holds, or
+ * b before a is NONE. b past the end is the end; -0 asks for nothing,
+ * which is UNSATISFIED; a suffix of an empty file is NONE (the whole of
+ * nothing). first and last are set for PARTIAL. */
+CSERVE_RANGE cserve_range(const char *header, long long size, long long *first,
+                          long long *last);
+
 /* status's reason phrase ("Not Found"; "" for one it doesn't know) */
 const char *cserve_httpd_reason(int status);
 

@@ -19,13 +19,10 @@ void cserve_log_set(CSERVE_LOG_FN fn, void *ctx) {
   g_ud = fn ? ctx : NULL;
 }
 
-void cserve_logf(CSERVE_LOG_LEVEL level, const char *fmt, ...) {
+static void say(CSERVE_LOG_LEVEL level, const char *fmt, va_list ap) {
   char line[1024];
-  va_list ap;
 
-  va_start(ap, fmt);
   vsnprintf(line, sizeof line, fmt, ap);
-  va_end(ap);
   /* one line: a trailing newline of the caller's goes */
   size_t len = strlen(line);
 
@@ -34,4 +31,36 @@ void cserve_logf(CSERVE_LOG_LEVEL level, const char *fmt, ...) {
   }
 
   g_fn(level, line, g_ud);
+}
+
+void cserve_logf(CSERVE_LOG_LEVEL level, const char *fmt, ...) {
+  va_list ap;
+
+  va_start(ap, fmt);
+  say(level, fmt, ap);
+  va_end(ap);
+}
+
+void cserve_logf_limited(CSERVE_LOG_LIMIT *limit, long now, const char *fmt,
+                         ...) {
+  if (limit->said == 0 || now - limit->since >= 60000) {
+    if (limit->unsaid > 0) {
+      cserve_logf(CSERVE_LOG_WARN, "%d more like the next one, not said",
+                  limit->unsaid);
+    }
+
+    *limit = (CSERVE_LOG_LIMIT){.since = now};
+  }
+
+  if (limit->said >= CSERVE_LOG_A_MINUTE) {
+    limit->unsaid += limit->unsaid < 1000000000;
+    return;
+  }
+
+  limit->said++;
+  va_list ap;
+
+  va_start(ap, fmt);
+  say(CSERVE_LOG_WARN, fmt, ap);
+  va_end(ap);
 }

@@ -584,8 +584,9 @@ static void do_handshake(CSERVE_LOOP *loop, CONN *conn) {
   int rc = cserve_tls_step(conn->tls, err, sizeof err);
 
   if (rc == -1) {
-    cserve_logf(CSERVE_LOG_WARN, "a TLS handshake (%s) refused: %s",
-                family_text(conn->family), err);
+    cserve_logf_limited(&loop->bad_handshakes, cserve_net_now(),
+                        "a TLS handshake (%s) refused: %s",
+                        family_text(conn->family), err);
     cserve_loop_close(loop, conn);
     return;
   }

@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 
 #include "listen.h"
+#include "log.h"
 #include "loop.h"
 
 #include "test.h"
@@ -471,7 +472,38 @@ static void test_no_fds(void) {
   stop(&run);
 }
 
+static char g_said[32][120];
+static int g_nsaid;
+
+static void catch_said(CSERVE_LOG_LEVEL level, const char *line, void *ctx) {
+  (void)ctx;
+  if (level == CSERVE_LOG_WARN && g_nsaid < 32) {
+    snprintf(g_said[g_nsaid++], sizeof g_said[0], "%s", line);
+  }
+}
+
+static void test_limited(void) {
+  CSERVE_LOG_LIMIT limit = {0};
+
+  cserve_log_set(catch_said, NULL);
+  for (int i = 0; i < 500; i++) {
+    cserve_logf_limited(&limit, 1000 + i, "bad %d", i);
+  }
+
+  int first = g_nsaid;
+  cserve_logf_limited(&limit, 61000, "bad %d", 500);
+  cserve_log_set(NULL, NULL);
+  CSERVE_TEST_ASSERT(first == CSERVE_LOG_A_MINUTE && g_nsaid == first + 2 &&
+                         !strcmp(g_said[0], "bad 0") &&
+                         !strncmp(g_said[first], "490 more", 8) &&
+                         !strcmp(g_said[first + 1], "bad 500"),
+                     "500 bad handshakes: ten lines, and the rest counted a "
+                     "minute later (%d, %d)",
+                     first, g_nsaid);
+}
+
 int main(void) {
+  test_limited();
   test_site();
   test_full();
   test_stalled();

@@ -224,6 +224,78 @@ static void test_big(void) {
   cserve_httpd_release(&reply);
 }
 
+/* the reply's pulled body (at most cap bytes) into out, and let go */
+static size_t drain(CSERVE_HTTPD_REPLY *reply, char *out, size_t cap) {
+  size_t len = 0;
+  long count = 1;
+
+  while (reply->pull && count > 0 && len < cap) {
+    count = reply->pull(reply->pull_ud, out + len, cap - len);
+    len += count > 0 ? (size_t)count : 0;
+  }
+
+  cserve_httpd_release(reply);
+  return len;
+}
+
+/* a download cut off, and gone on with */
+static void test_ranges(void) {
+  enum { SIZE = 200000 };
+  static char data[SIZE + 1];
+  static char got[SIZE + 1];
+  CSERVE_HTTPD_REPLY reply;
+
+  for (int i = 0; i < SIZE; i++) {
+    data[i] = (char)('a' + i * 7 % 26);
+  }
+
+  put("public/song.wav", data);
+  serve("GET", "/song.wav", "", &reply);
+  char etag[80] = "";
+  const char *line = strstr(reply.headers, "ETag: ");
+
+  if (line) {
+    snprintf(etag, sizeof etag, "%.*s", (int)strcspn(line + 6, "\r"), line + 6);
+  }
+
+  CSERVE_TEST_ASSERT(etag[0] == '"' && reply.status == 200 &&
+                         strstr(reply.headers, "Accept-Ranges: bytes\r\n"),
+                     "a big file: a strong ETag, ranges offered (%s)", etag);
+  (void)drain(&reply, got, SIZE);
+  char extra[200];
+
+  snprintf(extra, sizeof extra, "Range: bytes=150000-\r\nIf-Range: %s\r\n",
+           etag);
+  serve("GET", "/song.wav", extra, &reply);
+  int ok =
+      reply.status == 206 && reply.stream_length == 50000 &&
+      strstr(reply.headers, "Content-Range: bytes 150000-199999/200000\r\n");
+  size_t len = drain(&reply, got, SIZE);
+
+  CSERVE_TEST_ASSERT(ok && len == 50000 && !memcmp(got, data + 150000, len),
+                     "gone on with from 150000: a 206, and those bytes");
+  serve("GET", "/song.wav", "Range: bytes=5-9\r\n", &reply);
+  ok = reply.status == 206 && reply.stream_length == 5;
+  len = drain(&reply, got, SIZE);
+  CSERVE_TEST_ASSERT(ok && len == 5 && !memcmp(got, data + 5, 5),
+                     "a few bytes from its middle");
+  serve("GET", "/song.wav", "Range: bytes=150000-\r\nIf-Range: \"another\"\r\n",
+        &reply);
+  CSERVE_TEST_ASSERT(reply.status == 200 && reply.stream_length == SIZE &&
+                         !strstr(reply.headers, "Content-Range"),
+                     "another file since: all of the new one");
+  cserve_httpd_release(&reply);
+  serve("GET", "/song.wav", "Range: bytes=200000-\r\n", &reply);
+  CSERVE_TEST_ASSERT(reply.status == 416 && !reply.pull &&
+                         strstr(reply.headers, "Content-Range: bytes */200000"),
+                     "past its end: 416");
+  cserve_httpd_release(&reply);
+  serve("HEAD", "/song.wav", "Range: bytes=5-9\r\n", &reply);
+  CSERVE_TEST_ASSERT(reply.status == 200 && reply.stream_length == SIZE,
+                     "a HEAD: told of the whole");
+  cserve_httpd_release(&reply);
+}
+
 /* rel's mtime set to sec (since the epoch) */
 static void age(const char *rel, long sec) {
   char path[PATH_MAX];
@@ -348,6 +420,7 @@ int main(void) {
   test_route();
   test_serve();
   test_big();
+  test_ranges();
   test_accepts();
   test_gzip();
   char command[PATH_MAX + 16];

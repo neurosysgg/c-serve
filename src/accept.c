@@ -176,7 +176,8 @@ void cserve_loop_relay(CSERVE_LOOP *loop, CONN *conn) {
     if (conn->in_len >= CSERVE_RELAY_FIXED) {
       long size = cserve_relay_size(conn->in, err, sizeof err);
       if (size < 0) {
-        cserve_logf(CSERVE_LOG_WARN, "from the relay: %s", err);
+        cserve_logf_limited(&loop->bad_headers, cserve_net_now(),
+                            "from the relay: %s", err);
         cserve_loop_close(loop, conn);
         return;
       }
@@ -206,7 +207,8 @@ void cserve_loop_relay(CSERVE_LOOP *loop, CONN *conn) {
   int rc = cserve_relay_read(conn->in, conn->in_len, &addr, err, sizeof err);
 
   if (rc < 0) {
-    cserve_logf(CSERVE_LOG_WARN, "from the relay: %s", err);
+    cserve_logf_limited(&loop->bad_headers, cserve_net_now(),
+                        "from the relay: %s", err);
   }
 
   /* 0: the relay's own health check, answered by having been accepted */

@@ -2,6 +2,7 @@
 #include "httpd.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -507,6 +508,98 @@ void cserve_httpd_release(CSERVE_HTTPD_REPLY *reply) {
 
   reply->done = NULL;
   reply->pull_ud = NULL;
+}
+
+/* what PHP's trim() takes off both ends; a NUL can't be in a header */
+static int blank(char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v';
+}
+
+/* the digits at *cur as a number, *cur moved past them: 0, or -1 past what a
+ * long long holds (PHP's 0 + "..." turning into a float) */
+static int number(const char **cur, const char *end, long long *out) {
+  long long value = 0;
+  for (; *cur < end && **cur >= '0' && **cur <= '9'; (*cur)++) {
+    int last = **cur - '0';
+    if (value > (LLONG_MAX - last) / 10) {
+      return -1;
+    }
+
+    value = value * 10 + last;
+  }
+
+  *out = value;
+  return 0;
+}
+
+CSERVE_RANGE cserve_range(const char *header, long long size, long long *first,
+                          long long *last) {
+  if (!header) {
+    return CSERVE_RANGE_NONE;
+  }
+
+  const char *cur = header;
+  const char *end = cur + strlen(cur);
+
+  while (cur < end && blank(*cur)) {
+    cur++;
+  }
+
+  while (end > cur && blank(end[-1])) {
+    end--;
+  }
+
+  if (end - cur < 6 || strncasecmp(cur, "bytes=", 6)) {
+    return CSERVE_RANGE_NONE;
+  }
+
+  cur += 6;
+  long long from;
+  long long to;
+
+  if (cur < end && *cur == '-') {
+    const char *digits_begin = ++cur;
+    if (number(&cur, end, &from) != 0 || cur == digits_begin || cur != end) {
+      return CSERVE_RANGE_NONE;
+    }
+
+    if (from == 0) {
+      return CSERVE_RANGE_UNSATISFIED;
+    }
+
+    if (size == 0) {
+      return CSERVE_RANGE_NONE;
+    }
+
+    *first = size - from > 0 ? size - from : 0;
+    *last = size - 1;
+    return CSERVE_RANGE_PARTIAL;
+  }
+
+  const char *digits_begin = cur;
+  if (number(&cur, end, &from) != 0 || cur == digits_begin || cur == end ||
+      *cur++ != '-') {
+    return CSERVE_RANGE_NONE;
+  }
+
+  digits_begin = cur;
+  if (number(&cur, end, &to) != 0 || cur != end) {
+    return CSERVE_RANGE_NONE;
+  }
+
+  int open = cur == digits_begin;
+  if (!open && to < from) {
+    return CSERVE_RANGE_NONE;
+  }
+
+  to = open || to > size - 1 ? size - 1 : to;
+  if (from > to || from >= size || size <= 0) {
+    return CSERVE_RANGE_UNSATISFIED;
+  }
+
+  *first = from;
+  *last = to;
+  return CSERVE_RANGE_PARTIAL;
 }
 
 int cserve_httpd_head(const char *server, const CSERVE_HTTPD_REQ *req,

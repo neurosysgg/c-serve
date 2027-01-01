@@ -6,6 +6,7 @@
  * outside those three includes it (loop.h is the loop's interface). */
 
 #include "heap.h"
+#include "log.h"
 #include "loop.h"
 #include "pool.h"
 #include "relay.h"
@@ -128,6 +129,7 @@ struct CSERVE_LOOP {
   int resting;     /* the listeners aren't watched (cserve_loop_rest()) */
   long rest_until; /* and until when */
   int starved;     /* said in the log; cleared once one is accepted */
+  CSERVE_LOG_LIMIT bad_handshakes, bad_headers;
 };
 
 /* in loop.c */

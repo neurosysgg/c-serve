@@ -1,6 +1,5 @@
 #include "reading.h"
 
-#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -381,86 +380,6 @@ int cserve_etag_matches(const char *if_none_match, const char *fingerprint) {
 int cserve_requested_xhr(const CSERVE_HTTPD_REQ *req) {
   const char *value = cserve_httpd_header(req, "X-Requested-With");
   return value && !strcasecmp(value, "XMLHttpRequest");
-}
-
-/* the digits at *cur as a number, *cur moved past them: 0, or -1 past what a
- * long long holds (PHP's 0 + "..." turning into a float) */
-static int number(const char **cur, const char *end, long long *out) {
-  long long value = 0;
-  for (; *cur < end && digit(**cur); (*cur)++) {
-    int last = **cur - '0';
-    if (value > (LLONG_MAX - last) / 10) {
-      return -1;
-    }
-
-    value = value * 10 + last;
-  }
-
-  *out = value;
-  return 0;
-}
-
-CSERVE_RANGE cserve_range(const char *header, long long size, long long *first,
-                          long long *last) {
-  if (!header) {
-    return CSERVE_RANGE_NONE;
-  }
-
-  const char *cur = header;
-  const char *end = cur + strlen(cur);
-
-  trim(&cur, &end);
-  if (end - cur < 6 || strncasecmp(cur, "bytes=", 6)) {
-    return CSERVE_RANGE_NONE;
-  }
-
-  cur += 6;
-  long long from;
-  long long to;
-
-  if (cur < end && *cur == '-') {
-    const char *digits_begin = ++cur;
-    if (number(&cur, end, &from) != 0 || cur == digits_begin || cur != end) {
-      return CSERVE_RANGE_NONE;
-    }
-
-    if (from == 0) {
-      return CSERVE_RANGE_UNSATISFIED;
-    }
-
-    if (size == 0) {
-      return CSERVE_RANGE_NONE;
-    }
-
-    *first = size - from > 0 ? size - from : 0;
-    *last = size - 1;
-    return CSERVE_RANGE_PARTIAL;
-  }
-
-  const char *digits_begin = cur;
-  if (number(&cur, end, &from) != 0 || cur == digits_begin || cur == end ||
-      *cur++ != '-') {
-    return CSERVE_RANGE_NONE;
-  }
-
-  digits_begin = cur;
-  if (number(&cur, end, &to) != 0 || cur != end) {
-    return CSERVE_RANGE_NONE;
-  }
-
-  int open = cur == digits_begin;
-  if (!open && to < from) {
-    return CSERVE_RANGE_NONE;
-  }
-
-  to = open || to > size - 1 ? size - 1 : to;
-  if (from > to || from >= size || size <= 0) {
-    return CSERVE_RANGE_UNSATISFIED;
-  }
-
-  *first = from;
-  *last = to;
-  return CSERVE_RANGE_PARTIAL;
 }
 
 /* a base64 digit's value, -1 for the whitespace strict base64_decode()

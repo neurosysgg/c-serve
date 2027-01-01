@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #ifdef CSERVE_DLOPEN
 #include <dlfcn.h>
@@ -351,11 +352,27 @@ static void on_signal(int sig) {
   errno = saved;
 }
 
+/* "<4>" when stderr is the journal: a warning there, where a plain line counts
+ * as information, and a guest's journal passes only warnings on to its host */
+static const char *warning(void) {
+  const char *journal = getenv("JOURNAL_STREAM");
+  char own[64];
+  struct stat st;
+
+  if (!journal || fstat(STDERR_FILENO, &st) != 0) {
+    return "";
+  }
+
+  snprintf(own, sizeof own, "%llu:%llu", (unsigned long long)st.st_dev,
+           (unsigned long long)st.st_ino);
+  return strcmp(own, journal) == 0 ? "<4>" : "";
+}
+
 /* a name whose certificate didn't load, said on stderr, -v or not: the
  * other names are served, and nothing else would show it */
 static void bad_name(void *ctx, const char *why, int kept) {
   (void)ctx;
-  fprintf(stderr, "cserve: %s; %s\n", why,
+  fprintf(stderr, "%scserve: %s; %s\n", warning(), why,
           kept ? "the certificate before stays" : "the name is left out");
 }
 
@@ -372,7 +389,8 @@ static void on_hup(void *ctx) {
   char err[512];
   if (cserve_tls_names_reload(g_host.tls, bad_name, NULL, err, sizeof err) !=
       0) {
-    fprintf(stderr, "cserve: SIGHUP: %s; the certificates before stay\n", err);
+    fprintf(stderr, "%scserve: SIGHUP: %s; the certificates before stay\n",
+            warning(), err);
   }
 
   else {

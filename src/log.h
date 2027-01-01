@@ -21,4 +21,18 @@ void cserve_log_set(CSERVE_LOG_FN fn, void *ctx);
 void cserve_logf(CSERVE_LOG_LEVEL level, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 
+/* A warning anyone at all can cause (a handshake that fails): said this often a
+ * minute, then counted, and the count said with the next minute's first. So
+ * nobody fills a log from outside. One each per kind of line, zeroed at the
+ * start, and one thread's alone; now in ms. */
+#define CSERVE_LOG_A_MINUTE 10
+
+typedef struct {
+  long since;
+  int said, unsaid;
+} CSERVE_LOG_LIMIT;
+
+void cserve_logf_limited(CSERVE_LOG_LIMIT *limit, long now, const char *fmt,
+                         ...) __attribute__((format(printf, 3, 4)));
+
 #endif

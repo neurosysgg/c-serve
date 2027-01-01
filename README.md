@@ -33,7 +33,7 @@ and carries a small web host, `cserve`, whose sites are compiled in as first-cla
 | `src/policy.{c,h}` | an app's security headers built from what it loads elsewhere: HSTS, the CSP, and the rest, phpanta's values |
 | `src/log.{c,h}` | the one hook everything says things through |
 | `kit/arena.{c,h}` | one request's memory, and its first error |
-| `kit/reading.{c,h}` | a query parameter, a cookie, Accept-Language, If-None-Match, Range, the SPA's fetch, Basic credentials — pure, on strings |
+| `kit/reading.{c,h}` | a query parameter, a cookie, Accept-Language, If-None-Match, the SPA's fetch, Basic credentials — pure, on strings |
 | `kit/text.{c,h}` | languages and catalogs: every word in each language, a phrase's `{name}`, resolved at render |
 | `kit/markup.{c,h}` + `kit/html.{c,h}` | the page as a tree, HTML's tags and attributes typed, render with escaping and the URL check in it |
 | `kit/headers.{c,h}` | a reply's headers by name, refusing a value that would end one; a Basic challenge whose realm is qdtext |
@@ -111,7 +111,7 @@ FILE] [--env K=V]... [--climb 400|front]`), kept as the reference to diff a nati
 IPv6 /48 may hold a quarter of `--max-conns` (1024). A full host closes, for the next
 one that comes, the connection longest behind the pace (under 16 KiB in 4 s, sending a request or taking
 its reply), then the one longest at sending its request, then the longest idle. A download taken at a
-pace is never cut. `--max-body` (1 MiB) is the most a request's body may be. It needs two open files for each
+pace is never cut, and one that broke off goes on where it was (a file past 64 KiB takes a `Range`). `--max-body` (1 MiB) is the most a request's body may be. It needs two open files for each
 connection, and doesn't start without the room (`RLIMIT_NOFILE`'s hard limit).
 
 `--proxy-from ADDR` is for a host behind a TCP relay (HAProxy's `send-proxy-v2`), on every listener:

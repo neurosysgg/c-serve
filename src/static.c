@@ -213,18 +213,86 @@ static void text(CSERVE_HTTPD_REPLY *reply, int status, const char *message) {
                     strlen(message));
 }
 
-/* the big file's body, a piece at a time */
-static long file_pull(void *ctx, char *buf, size_t cap) {
-  int fd = (int)(intptr_t)ctx;
-  for (;;) {
-    ssize_t got = read(fd, buf, cap);
-    if (got >= 0 || errno != EINTR) {
-      return got < 0 ? -1 : (long)got;
+/* a big file's body, or the part of it asked for */
+typedef struct {
+  int fd;
+  long long at, left;
+} PART;
+
+static long part_pull(void *ctx, char *buf, size_t cap) {
+  PART *part = ctx;
+  size_t want = part->left < (long long)cap ? (size_t)part->left : cap;
+
+  while (want > 0) {
+    ssize_t got = pread(part->fd, buf, want, (off_t)part->at);
+    if (got > 0) {
+      part->at += got;
+      part->left -= got;
+      return (long)got;
+    }
+
+    if (got == 0 || errno != EINTR) {
+      return -1; /* it shrank, or can't be read */
     }
   }
+
+  return 0;
 }
 
-static void file_done(void *ctx) { close((int)(intptr_t)ctx); }
+static void part_done(void *ctx) {
+  PART *part = ctx;
+  close(part->fd);
+  free(part);
+}
+
+/* fd, a file of size bytes, as the reply's body, a piece at a time: all of it
+ * or, to a GET, the one range it asks for. That is how a download cut off goes
+ * on, if the file is still the one with the etag in If-Range. */
+static void big(const CSERVE_HTTPD_REQ *req, int fd, long long size,
+                const char *etag, CSERVE_HTTPD_REPLY *reply) {
+  long long first = 0;
+  long long last = size - 1;
+  const char *unless = cserve_httpd_header(req, "If-Range");
+  CSERVE_RANGE range =
+      !strcmp(req->method, "GET") && (!unless || !strcmp(unless, etag))
+          ? cserve_range(cserve_httpd_header(req, "Range"), size, &first, &last)
+          : CSERVE_RANGE_NONE;
+  size_t len = strlen(reply->headers);
+
+  if (range == CSERVE_RANGE_UNSATISFIED) {
+    close(fd);
+    text(reply, 416, "");
+    snprintf(reply->headers, sizeof reply->headers,
+             "Accept-Ranges: bytes\r\nContent-Range: bytes */%lld\r\n", size);
+    return;
+  }
+
+  if (range == CSERVE_RANGE_PARTIAL) {
+    reply->status = 206;
+    snprintf(reply->headers + len, sizeof reply->headers - len,
+             "Accept-Ranges: bytes\r\nContent-Range: bytes %lld-%lld/%lld\r\n",
+             first, last, size);
+  }
+
+  else {
+    snprintf(reply->headers + len, sizeof reply->headers - len,
+             "Accept-Ranges: bytes\r\n");
+  }
+
+  PART *part = malloc(sizeof *part);
+  if (!part) {
+    close(fd);
+    reply->headers[0] = '\0';
+    text(reply, 500, "out of memory\n");
+    return;
+  }
+
+  *part = (PART){fd, first, last - first + 1};
+  reply->pull = part_pull;
+  reply->done = part_done;
+  reply->pull_ud = part;
+  reply->stream_length = part->left;
+}
 
 /* whether an If-None-Match list has etag (or is "*") */
 static int matches(const char *list, const char *etag) {
@@ -239,7 +307,8 @@ static int matches(const char *list, const char *etag) {
   size_t etag_len = strlen(etag);
   for (const char *cur = list; (cur = strstr(cur, etag)); cur += etag_len) {
     char after = cur[etag_len];
-    if ((cur == list || cur[-1] == ' ' || cur[-1] == ',') &&
+    /* '/': a strong one that a cache on the way made weak (W/) */
+    if ((cur == list || cur[-1] == ' ' || cur[-1] == ',' || cur[-1] == '/') &&
         (after == '\0' || after == ',' || after == ' ')) {
       return 1;
     }
@@ -364,8 +433,10 @@ void cserve_static_serve(const CSERVE_HTTPD_REQ *req,
     close(copy_fd);
   }
 
+  /* a big file's is a strong one: browsers go on with a download by no other */
   char etag[64];
-  snprintf(etag, sizeof etag, "W/\"%llx-%llx\"", (unsigned long long)st.st_size,
+  snprintf(etag, sizeof etag, "%s\"%llx-%llx\"",
+           st.st_size > FILE_WHOLE ? "" : "W/", (unsigned long long)st.st_size,
            (unsigned long long)st.st_mtim.tv_sec * 1000000000ULL +
                (unsigned long long)st.st_mtim.tv_nsec);
   const char *cache = cserve_static_cache(found->file, found->immutable);
@@ -392,11 +463,7 @@ void cserve_static_serve(const CSERVE_HTTPD_REQ *req,
   reply->type = cserve_static_mime(found->file);
 
   if (st.st_size > FILE_WHOLE) {
-    reply->pull = file_pull;
-    reply->done = file_done;
-    reply->pull_ud = (void *)(intptr_t)fd;
-    reply->stream_length = st.st_size;
-
+    big(req, fd, st.st_size, etag, reply);
     return;
   }
 
