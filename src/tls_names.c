@@ -98,22 +98,11 @@ static int carries(const mbedtls_x509_crt *cert, const char *name) {
   return 0;
 }
 
-/* dir/name's pair into named: 0, or -1 with why in err; under the lock (named's
- * contexts inited, freed by the caller either way) */
-static int named_load(NAMED *named, const char *dir, const char *name,
-                      char *err, size_t err_cap) {
-  char cert[PATH_MAX];
-  char key[PATH_MAX];
-
-  snprintf(named->name, sizeof named->name, "%s", name);
-  if (snprintf(cert, sizeof cert, "%s/%s/cert.pem", dir, name) >=
-          (int)sizeof cert ||
-      snprintf(key, sizeof key, "%s/%s/key.pem", dir, name) >=
-          (int)sizeof key) {
-    snprintf(err, err_cap, "TLS: %s/%s: too long a path", dir, name);
-    return -1;
-  }
-
+/* the files cert and key, name's pair, into named: 0, or -1 with why in
+ * err; under the lock (named's contexts inited, freed by the caller either
+ * way) */
+static int pair_load(NAMED *named, const char *cert, const char *key,
+                     const char *name, char *err, size_t err_cap) {
   const char *files[] = {cert, key};
   for (int i = 0; i < 2; i++) {
     if (access(files[i], R_OK) != 0) {
@@ -151,6 +140,39 @@ static int named_load(NAMED *named, const char *dir, const char *name,
   }
 
   return 0;
+}
+
+/* dir/name's pair into named, as pair_load() */
+static int named_load(NAMED *named, const char *dir, const char *name,
+                      char *err, size_t err_cap) {
+  char cert[PATH_MAX];
+  char key[PATH_MAX];
+
+  snprintf(named->name, sizeof named->name, "%s", name);
+  if (snprintf(cert, sizeof cert, "%s/%s/cert.pem", dir, name) >=
+          (int)sizeof cert ||
+      snprintf(key, sizeof key, "%s/%s/key.pem", dir, name) >=
+          (int)sizeof key) {
+    snprintf(err, err_cap, "TLS: %s/%s: too long a path", dir, name);
+    return -1;
+  }
+
+  return pair_load(named, cert, key, name, err, err_cap);
+}
+
+int cserve_tls_pair_ok(const char *cert, const char *key, const char *name,
+                       char *err, size_t err_cap) {
+  NAMED named = {0};
+
+  lock();
+  mbedtls_x509_crt_init(&named.chain);
+  mbedtls_pk_init(&named.key);
+  int ok = pair_load(&named, cert, key, name, err, err_cap) == 0;
+  mbedtls_x509_crt_free(&named.chain);
+  mbedtls_pk_free(&named.key);
+  unlock();
+
+  return ok;
 }
 
 /* dir/name's pair, or NULL with why in err. The lock is held for this one

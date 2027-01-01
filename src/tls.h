@@ -92,6 +92,11 @@ int cserve_tls_names_count(CSERVE_TLS_SERVER *server);
  * 0. Any thread. */
 int cserve_tls_names_has(CSERVE_TLS_SERVER *server, const char *host,
                          size_t len);
+/* 1 when the files cert and key are a pair a server would serve name with (as
+ * cserve_tls_names_new() decides; not whether it has expired, nor who signed
+ * it), else 0 with why in err. After cserve_crypto_start(). */
+int cserve_tls_pair_ok(const char *cert, const char *key, const char *name,
+                       char *err, size_t err_cap);
 /* 1 when name (len bytes) is a lowercase DNS name: labels of [a-z0-9-],
  * 1-63 bytes each, no hyphen at either end, 253 bytes at most, no
  * trailing dot; else 0 */

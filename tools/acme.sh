@@ -134,6 +134,19 @@ first=$(serial a.localhost)
 out=$(acme 2>&1); echo "$out" | sed "s/^/    /"
 check "a rerun: both kept, nothing asked of Pebble" test "$(grep -c "days left, kept" <<<"$out")" = 2
 
+# 2b. one that has its days left, and still isn't to be kept
+echo "https://staging.test/dir" > "$tmp/certs/a.localhost/issuer"
+out=$(acme 2>&1); echo "$out" | sed "s/^/    /"
+check "a certificate from another directory: issued again, the other kept" \
+    test "$(grep -c "^a.localhost: issued" <<<"$out")/$(grep -c "^b.localhost.*kept$" <<<"$out")" = 1/1
+cp "$tmp/certs/b.localhost/key.pem" "$tmp/certs/a.localhost/key.pem"
+out=$(acme 2>&1); echo "$out" | sed "s/^/    /"
+check "a key that isn't the certificate's: issued again" grep -q "^a.localhost: issued" <<<"$out"
+cp "$tmp/certs/b.localhost/"{key,cert}.pem "$tmp/certs/a.localhost/"
+out=$(acme 2>&1); echo "$out" | sed "s/^/    /"
+check "another name's pair: issued again" grep -q "^a.localhost: issued" <<<"$out"
+check "nothing left beside them" test -z "$(find "$tmp/certs" -name '*.new')"
+
 # 3. a renewal, taken in without a restart
 before=$(sha256sum < "$tmp/certs/a.localhost/cert.pem")
 check "cserve-acme --force: renewed" acme --force

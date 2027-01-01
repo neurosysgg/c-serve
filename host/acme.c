@@ -1,12 +1,14 @@
 /* cserve-acme: certificates from an ACME server (RFC 8555), by HTTP-01,
  * for the names cserve serves (tls.h's --certs). Run it now and then (a
- * timer): each --name whose certificate is missing or ends within --days
+ * timer): each --name whose certificate is missing, ends within --days, isn't
+ * the name's or its key's, or came from another --directory (a test server's)
  * gets a new one -- its own order, its own fresh P-256 key -- and the
  * rest are left alone. Its answers to the challenges go into --challenges
  * as files named by their token, which cserve's plain listener serves
  * (--acme-dir there); the certificate and its key go into
  * --certs/NAME/{cert,key}.pem, each written beside its place and renamed
- * into it, the key first. It signals nobody: whatever runs it tells cserve
+ * into it, the key first, and the --directory it came from beside them
+ * (issuer). It signals nobody: whatever runs it tells cserve
  * (SIGHUP) once it's done, so the account key never shares a process
  * with what faces the internet.
  *
@@ -365,8 +367,57 @@ static long days_left(const char *certs, const char *name) {
   return days;
 }
 
-/* name's certificate got and put in place: 0, or -1 with why in err */
-static int issue(CLIENT *client, const char *name, char *err, size_t err_cap) {
+/* a name's files, in certs/NAME */
+typedef struct {
+  char dir[PATH_MAX];
+  char key[PATH_MAX + 16], cert[PATH_MAX + 16];
+  char new_key[PATH_MAX + 16], new_cert[PATH_MAX + 16];
+  char issuer[PATH_MAX + 16]; /* the --directory the pair came from */
+} PLACES;
+
+static void places(PLACES *at, const char *certs, const char *name) {
+  snprintf(at->dir, sizeof at->dir, "%s/%s", certs, name);
+  snprintf(at->key, sizeof at->key, "%s/key.pem", at->dir);
+  snprintf(at->cert, sizeof at->cert, "%s/cert.pem", at->dir);
+  snprintf(at->new_key, sizeof at->new_key, "%s/key.pem.new", at->dir);
+  snprintf(at->new_cert, sizeof at->new_cert, "%s/cert.pem.new", at->dir);
+  snprintf(at->issuer, sizeof at->issuer, "%s/issuer", at->dir);
+}
+
+/* whether name's pair can be kept, its days apart: one a server would
+ * serve, from directory; else 0 with why in err */
+static int keepable(const char *certs, const char *name, const char *directory,
+                    char *err, size_t err_cap) {
+  PLACES at;
+  places(&at, certs, name);
+
+  if (!cserve_tls_pair_ok(at.cert, at.key, name, err, err_cap)) {
+    return 0;
+  }
+
+  char from[CSERVE_ACME_URL] = "";
+  FILE *file = fopen(at.issuer, "re");
+
+  if (file) {
+    if (!fgets(from, sizeof from, file)) {
+      from[0] = '\0';
+    }
+
+    (void)fclose(file);
+  }
+
+  from[strcspn(from, "\n")] = '\0';
+  if (strcmp(from, directory) != 0) {
+    snprintf(err, err_cap, "from %s", from[0] ? from : "nobody knows where");
+    return 0;
+  }
+
+  return 1;
+}
+
+/* name's certificate got for key and left at at->new_cert: 0, or -1 */
+static int order_cert(CLIENT *client, const char *name, CSERVE_ACME_KEY *key,
+                      const PLACES *at, char *err, size_t err_cap) {
   char payload[400];
   snprintf(payload, sizeof payload,
            "{\"identifiers\":[{\"type\":\"dns\",\"value\":\"%s\"}]}", name);
@@ -400,16 +451,13 @@ static int issue(CLIENT *client, const char *name, char *err, size_t err_cap) {
     rc = await_order(client, url, "pending", "ready", &order, err, err_cap);
   }
 
-  /* the certificate's key: new each time, never the account's */
-  CSERVE_ACME_KEY key;
-  char csr[1500];
-
-  if (rc != 0 || cserve_acme_key_new(&key, err, err_cap) != 0) {
+  if (rc != 0) {
     return -1;
   }
 
+  char csr[1500];
   char finalize[1600];
-  rc = cserve_acme_csr(&key, name, csr, sizeof csr, err, err_cap);
+  rc = cserve_acme_csr(key, name, csr, sizeof csr, err, err_cap);
 
   if (rc == 0) {
     snprintf(finalize, sizeof finalize, "{\"csr\":\"%s\"}", csr);
@@ -439,56 +487,71 @@ static int issue(CLIENT *client, const char *name, char *err, size_t err_cap) {
     rc = expect(&reply, 200, 0, "the certificate", err, err_cap);
   }
 
-  /* what came is a PEM chain whose first certificate is name's own */
-  mbedtls_x509_crt chain;
-  mbedtls_x509_crt_init(&chain);
-
-  if (rc == 0 &&
-      (mbedtls_x509_crt_parse(&chain, (const unsigned char *)reply.body,
-                              reply.len + 1) != 0 ||
-       !strstr(reply.body, "-----BEGIN CERTIFICATE-----"))) {
-    snprintf(err, err_cap, "the certificate: not a PEM chain");
-    rc = -1;
-  }
-
-  mbedtls_x509_crt_free(&chain);
-  char dir[PATH_MAX];
-  char key_path[PATH_MAX];
-  char cert_path[PATH_MAX];
-  char new_key_path[PATH_MAX + 8];
-  char new_cert_path[PATH_MAX + 8];
-
-  snprintf(dir, sizeof dir, "%s/%s", client->certs, name);
-  snprintf(key_path, sizeof key_path, "%s/key.pem", dir);
-  snprintf(cert_path, sizeof cert_path, "%s/cert.pem", dir);
-  snprintf(new_key_path, sizeof new_key_path, "%s.new", key_path);
-  snprintf(new_cert_path, sizeof new_cert_path, "%s.new", cert_path);
-
-  if (rc == 0 && mkdir(dir, 0755) != 0 && errno != EEXIST) {
-    snprintf(err, err_cap, "%s: %s", dir, strerror(errno));
-    rc = -1;
-  }
-
-  /* beside their places, then renamed in: the key first, so a reload
-   * between the two sees a pair that doesn't match and keeps the one the
-   * name had (tls.h). The key is 0640: the server reading it runs as another
-   * user than this, so the directory's group says who reads it, and the
-   * account key (0600) stays this process's alone */
-  if (rc == 0 && (write_file(new_key_path, key.pem, strlen(key.pem), 0640, err,
-                             err_cap) != 0 ||
-                  write_file(new_cert_path, reply.body, reply.len, 0644, err,
-                             err_cap) != 0 ||
-                  rename(new_key_path, key_path) != 0 ||
-                  rename(new_cert_path, cert_path) != 0)) {
-    if (!err[0]) {
-      snprintf(err, err_cap, "%s: %s", dir, strerror(errno));
-    }
-
-    rc = -1;
+  if (rc == 0) {
+    rc = write_file(at->new_cert, reply.body, reply.len, 0644, err, err_cap);
   }
 
   free(reply.body);
+  return rc;
+}
+
+/* name's certificate got and put in place: 0, or -1 with why in err. What
+ * this disk can refuse, it refuses before an order is made: the ACME server
+ * counts those. */
+static int issue(CLIENT *client, const char *name, const char *directory,
+                 char *err, size_t err_cap) {
+  PLACES at;
+  places(&at, client->certs, name);
+
+  if (mkdir(at.dir, 0755) != 0 && errno != EEXIST) {
+    snprintf(err, err_cap, "%s: %s", at.dir, strerror(errno));
+    return -1;
+  }
+
+  /* the certificate's key: new each time, never the account's. It is 0640:
+   * the server reading it runs as another user than this, so the
+   * directory's group says who reads it, and the account key (0600) stays
+   * this process's alone */
+  CSERVE_ACME_KEY key;
+  if (cserve_acme_key_new(&key, err, err_cap) != 0) {
+    (void)rmdir(at.dir);
+    return -1;
+  }
+
+  char issuer[CSERVE_ACME_URL + 1];
+  int issuer_len = snprintf(issuer, sizeof issuer, "%s\n", directory);
+  int rc = write_file(at.new_key, key.pem, strlen(key.pem), 0640, err, err_cap);
+
+  if (rc == 0) {
+    rc = order_cert(client, name, &key, &at, err, err_cap);
+  }
+
+  /* what came is looked at before it replaces a pair that works */
+  if (rc == 0 &&
+      !cserve_tls_pair_ok(at.new_cert, at.new_key, name, err, err_cap)) {
+    rc = -1;
+  }
+
+  /* renamed in, the key first, so a reload between the two sees a pair that
+   * doesn't match and keeps the one the name had (tls.h); so does the next
+   * run of this, and gets another */
+  if (rc == 0 &&
+      (rename(at.new_key, at.key) != 0 || rename(at.new_cert, at.cert) != 0)) {
+    snprintf(err, err_cap, "%s: %s", at.dir, strerror(errno));
+    rc = -1;
+  }
+
+  if (rc == 0) {
+    rc = write_file(at.issuer, issuer, (size_t)issuer_len, 0644, err, err_cap);
+  }
+
   cserve_acme_key_free(&key);
+  if (rc != 0) {
+    (void)unlink(at.new_key);
+    (void)unlink(at.new_cert);
+    (void)rmdir(at.dir); /* only a name that has nothing yet */
+  }
+
   return rc;
 }
 
@@ -550,7 +613,8 @@ int main(int argc, char **argv) {
   }
 
   if (!directory || !account_path || !client.certs || !client.challenges ||
-      !nnames || strncmp(directory, "https://", 8) != 0) {
+      !nnames || strncmp(directory, "https://", 8) != 0 ||
+      strlen(directory) >= CSERVE_ACME_URL - 1) {
     return usage();
   }
 
@@ -573,6 +637,13 @@ int main(int argc, char **argv) {
   for (int i = 0; i < nnames; i++) {
     long left = days_left(client.certs, names[i]);
     todo[i] = force || left < days;
+
+    if (!todo[i] &&
+        !keepable(client.certs, names[i], directory, err, sizeof err)) {
+      printf("%s: %ld days left, but not kept: %s\n", names[i], left, err);
+      todo[i] = 1;
+    }
+
     any |= todo[i];
 
     if (!todo[i]) {
@@ -584,17 +655,25 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  /* the account's key: made the first time (0600, never overwritten) */
+  /* the account's key: made the first time (0600, never overwritten), beside
+   * its place, so a run cut short leaves none rather than half of one */
   if (access(account_path, F_OK) != 0) {
     CSERVE_ACME_KEY key;
+    char fresh[PATH_MAX];
+    snprintf(fresh, sizeof fresh, "%s.new", account_path);
+
     if (cserve_acme_key_new(&key, err, sizeof err) != 0 ||
-        write_file(account_path, key.pem, strlen(key.pem), 0600, err,
-                   sizeof err) != 0) {
+        write_file(fresh, key.pem, strlen(key.pem), 0600, err, sizeof err) !=
+            0) {
       fprintf(stderr, "cserve-acme: the account key: %s\n", err);
       return 1;
     }
 
     cserve_acme_key_free(&key);
+    if (rename(fresh, account_path) != 0) {
+      fprintf(stderr, "cserve-acme: %s: %s\n", account_path, strerror(errno));
+      return 1;
+    }
   }
 
   if (cserve_acme_key_load(&client.account, account_path, err, sizeof err) !=
@@ -627,7 +706,7 @@ int main(int argc, char **argv) {
     }
 
     err[0] = '\0';
-    if (issue(&client, names[i], err, sizeof err) != 0) {
+    if (issue(&client, names[i], directory, err, sizeof err) != 0) {
       fprintf(stderr, "cserve-acme: %s: %s\n", names[i], err);
       failed = 1;
     }

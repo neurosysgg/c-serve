@@ -91,7 +91,8 @@ build/O2/bin/cserve-acme --directory https://acme-v02.api.letsencrypt.org/direct
     --challenges /var/lib/cserve/acme --name neurosys.gg [--name N]... [--days 30] [--force]
 ```
 
-`cserve-acme` renews each name whose certificate is missing or has fewer than `--days` left, with
+`cserve-acme` renews each name whose certificate is missing, has fewer than `--days` left, doesn't fit
+its name or key, or came from another `--directory` (`DIR/<name>/issuer` says which), with
 a fresh key, writing each file beside its place and renaming it in (the key first, `0640`, so the
 group of its directory says who may read it; the account key is `0600`). It signals
 nobody: what runs it (a systemd timer's service) sends cserve the SIGHUP, after a run that
