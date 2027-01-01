@@ -136,13 +136,65 @@ def kit():
             b"\x0d__Host-s=abc"]
 
 
-SEEDS = {"http": http, "kit": kit}
+def hello(name, shares, groups, versions=(0x0304,)):
+    """a TLS ClientHello in its record: name its SNI (None: none), shares the
+    groups it sends a key for, groups all it offers"""
+    def n16(data):
+        return len(data).to_bytes(2, "big") + data
+
+    def words(values):
+        return b"".join(v.to_bytes(2, "big") for v in values)
+
+    def extension(kind, data):
+        return kind.to_bytes(2, "big") + n16(data)
+
+    # an X25519 key is any 32 bytes; P-256's must be on the curve: its generator
+    keys = {X25519: bytes(range(1, 33)), P256: bytes.fromhex(
+        "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"),
+            X25519MLKEM768: bytes(1184) + bytes(range(1, 33))}
+    extensions = b"" if name is None else extension(0, n16(b"\0" + n16(name)))
+    extensions += extension(10, n16(words(groups)))
+    extensions += extension(13, n16(words((0x0403, 0x0804))))
+    extensions += extension(16, n16(b"\x08http/1.1"))
+    extensions += extension(43, bytes([2 * len(versions)]) + words(versions))
+    extensions += extension(45, b"\x01\x01")
+    extensions += extension(51, n16(b"".join(
+        g.to_bytes(2, "big") + n16(keys[g]) for g in shares)))
+    body = (b"\x03\x03" + bytes(32) + b"\x20" + bytes(32) + n16(words((0x1301, 0x1302, 0x1303)))
+            + b"\x01\x00" + n16(extensions))
+    return b"\x16\x03\x01" + n16(b"\x01" + len(body).to_bytes(3, "big") + body)
+
+
+P256, X25519, X25519MLKEM768 = 0x0017, 0x001D, 0x11EC
+
+
+def tls():
+    hellos = [hello(b"a.test", [X25519], [X25519, P256]),
+              hello(b"b.test", [P256], [P256]),
+              # a browser's today: the hybrid first, which we don't have
+              hello(b"a.test", [X25519MLKEM768, X25519], [X25519MLKEM768, X25519, P256]),
+              # no key for a group we know: a HelloRetryRequest; then none at all
+              hello(b"a.test", [X25519MLKEM768], [X25519MLKEM768, X25519]),
+              hello(b"a.test", [X25519MLKEM768], [X25519MLKEM768]),
+              hello(b"c.test", [X25519], [X25519]),
+              hello(None, [X25519], [X25519]),
+              hello(b"a.test", [X25519], [X25519], (0x0303,))]
+    # a real client's handshake: untouched, then a byte of it changed
+    return [b"\x00" + h for h in hellos] + [
+        b"\x00" + hellos[3] + hellos[0],
+        b"\x01\x00GET / HTTP/1.1\r\n\r\n"] + [
+        b"\x01\x01" + at.to_bytes(2, "big") + b"\x01\x01GET /"
+        for at in (0, 3, 5, 9, 43, 44, 80, 120, 200, 300, 400)]
+
+
+SEEDS = {"http": http, "kit": kit, "tls": tls}
 
 
 def main():
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and
                                          sys.argv[2] not in SEEDS):
-        sys.exit("usage: fuzz/seeds.py DIR [http|kit]")
+        sys.exit("usage: fuzz/seeds.py DIR [http|kit|tls]")
     out = sys.argv[1]
     os.makedirs(out, exist_ok=True)
     for seed in SEEDS[sys.argv[2] if len(sys.argv) == 3 else "http"]():

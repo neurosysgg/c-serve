@@ -136,6 +136,7 @@ make acme       # cserve-acme against Pebble, cserve answering it (tools/acme.sh
 make FUZZ=1 fuzz && fuzz/seeds.py build/corpus   # libFuzzer (clang), its seeds first
 build/O2-fuzz/bin/fuzz-http build/corpus
 fuzz/seeds.py build/corpus-kit kit && build/O2-fuzz/bin/fuzz-kit build/corpus-kit
+fuzz/seeds.py build/corpus-tls tls && build/O2-fuzz/bin/fuzz-tls build/corpus-tls   # the handshake, a client's every byte
 ```
 
 Fuzz without `-fork`: clang 23.1's libFuzzer crashes in its own fork-mode bookkeeping
