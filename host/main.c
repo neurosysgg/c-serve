@@ -382,13 +382,14 @@ static void on_hup(void *ctx) {
 }
 
 static int usage(void) {
-  fprintf(stderr,
-          "usage: cserve --listen HOST:PORT... --root DIR\n"
-          "       [--certs DIR --listen-tls HOST:PORT...] [--acme-dir DIR]\n"
-          "       [--app NAME|PATH.so [--for HOST]... [--app-root DIR]]...\n"
-          "       [--data DIR] [--workers N]\n"
-          "       [--max-conns N] [--per-addr N] [--no-tarpit]\n"
-          "       [--proxy-from ADDR] [--server NAME] [-v]\n");
+  fprintf(
+      stderr,
+      "usage: cserve --listen HOST:PORT... --root DIR\n"
+      "       [--certs DIR --listen-tls HOST:PORT...] [--acme-dir DIR]\n"
+      "       [--app NAME|PATH.so [--for HOST]... [--app-root DIR]]...\n"
+      "       [--data DIR] [--workers N]\n"
+      "       [--max-conns N] [--per-addr N] [--max-body BYTES] [--no-tarpit]\n"
+      "       [--proxy-from ADDR] [--server NAME] [-v]\n");
   return 2;
 }
 
@@ -509,6 +510,7 @@ int main(int argc, char **argv) {
   int napp = 0;
   int tarpit = 1;
   int secure_from = 0;
+  int body_max = 0;
   int is_tls[LISTEN_MAX] = {0};
   CSERVE_LOOP_CONFIG config = {.handler = handle, .slow = slow};
 
@@ -566,6 +568,12 @@ int main(int argc, char **argv) {
 
     else if (!strcmp(arg, "--per-addr") && more &&
              count(argv[i + 1], 1 << 20, &config.per_addr) == 0) {
+      i++;
+    }
+
+    else if (!strcmp(arg, "--max-body") && more &&
+             count(argv[i + 1], 1 << 30, &body_max) == 0) {
+      config.body_max = body_max;
       i++;
     }
 

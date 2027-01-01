@@ -28,6 +28,8 @@
 /* with no fd left to accept with, the listeners aren't watched until a
  * connection closes, or for this long */
 #define REST_MS 100
+/* a connection keeps pace when this much moves on it within pace_ms */
+#define PACE_BYTES 16384
 
 enum {
   S_RELAY, /* the relay's connection, its PROXY header not in yet */
@@ -91,6 +93,10 @@ typedef struct {
   long long pulled; /* the pulled body's bytes so far */
   long long sent;   /* the body's bytes the client has taken */
   size_t lingered;  /* bytes read and dropped while closing */
+  /* its pace (accept.c's make_room()): when PACE_BYTES were last reached, or
+   * the state began, and the bytes since */
+  long paced_at;
+  size_t paced;
 } CONN;
 
 struct CSERVE_LOOP {

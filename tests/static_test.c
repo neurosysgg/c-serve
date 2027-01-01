@@ -196,6 +196,34 @@ static void test_serve(void) {
   done(&reply);
 }
 
+/* a file past what's read whole: pulled, its length said */
+static void test_big(void) {
+  enum { SIZE = 200000 };
+  static char data[SIZE + 1];
+  static char got[SIZE + 1];
+  CSERVE_HTTPD_REPLY reply;
+
+  memset(data, 'x', SIZE);
+  data[0] = 'a';
+  data[SIZE - 1] = 'z';
+  put("public/big.flac", data);
+  serve("GET", "/big.flac", "", &reply);
+  size_t len = 0;
+  long count = 1;
+
+  while (reply.pull && len < SIZE && count > 0) {
+    count = reply.pull(reply.pull_ud, got + len, SIZE - len);
+    len += count > 0 ? (size_t)count : 0;
+  }
+
+  CSERVE_TEST_ASSERT(reply.status == 200 && !reply.body && reply.pull &&
+                         reply.stream_length == SIZE && len == SIZE &&
+                         !memcmp(got, data, SIZE) &&
+                         strstr(reply.headers, "ETag: "),
+                     "a big file: pulled as it's sent, its length said");
+  cserve_httpd_release(&reply);
+}
+
 /* rel's mtime set to sec (since the epoch) */
 static void age(const char *rel, long sec) {
   char path[PATH_MAX];
@@ -319,6 +347,7 @@ int main(void) {
 
   test_route();
   test_serve();
+  test_big();
   test_accepts();
   test_gzip();
   char command[PATH_MAX + 16];

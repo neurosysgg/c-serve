@@ -7,6 +7,7 @@ ends cleanly on SIGTERM with nothing from a sanitizer in its log.
 
     make abuse                         # under ASan+UBSan, then TSan
     python3 -I tools/abuse.py build/O2/bin [--prompt SECONDS] [--relay]
+                              [--only ATTACK]
 
 --relay is the same behind a TCP relay: the host is told --proxy-from
 127.0.0.1, every connection comes from there, and the address it's for is
@@ -24,6 +25,12 @@ limit sees them as strangers do; the good client is 127.0.0.1.
   flood         900 idle connections from 30 networks
   full          1200 idle connections from 60 networks: more than the host
                 holds (1024), so it closes the longest silent for a caller
+  bodies        1200 POSTs from 60 networks whose bodies never come
+  halves        1200 connections from 60 networks: a page, then one byte
+                of the next request
+  full-read     1200 downloads from 60 networks, never read, and 80 more
+                a second: once they are
+                behind the pace (4 s), callers get their places
   pool          200 password checks at once (PBKDF2 each): 200 or 503.
                 They hold at most half the workers (the slow lane), so a
                 page never waits behind them: it must come back within
@@ -88,8 +95,10 @@ def header6(net):
                         socket.inet_pton(socket.AF_INET6, "::1"), 40000, 443))
 
 
-def dial(port, src="127.0.0.1", timeout=10):
+def dial(port, src="127.0.0.1", timeout=10, window=0):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if window:  # before it connects, or the kernels take megabytes unread
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, window)
     s.settimeout(timeout)
     s.bind(("127.0.0.1" if RELAY else src, 0))
     s.connect(("127.0.0.1", port))
@@ -124,13 +133,13 @@ def good_client(port, during, results):
         time.sleep(0.05)
 
 
-def run_attack(name, port, attack, seconds=4, bound=None):
+def run_attack(name, port, attack, seconds=4, bound=None, lead=0.5):
     results = []
     held = []
     stop = threading.Event()
     t = threading.Thread(target=attack, args=(port, held, stop))
     t.start()
-    time.sleep(0.5)  # the attack under way first
+    time.sleep(lead)  # the attack under way first
     good_client(port, seconds, results)
     stop.set()
     t.join()
@@ -213,6 +222,45 @@ def full(port, held, stop):
     stop.wait()
 
 
+def crowd(port, held, req, wait=False, window=0, rounds=20):
+    """req sent on 60 connections, one from each of 60 networks, so many
+    rounds; wait: for a reply's
+    first bytes, then one byte more"""
+    for _ in range(rounds):
+        for i in range(60):
+            try:
+                s = dial(port, f"127.0.2.{1 + i}", window=window)
+                held.append(s)
+                s.sendall(req)
+                if window:
+                    # its 200 waited for: all at once, half would get a 503
+                    s.recv(1)
+                elif wait:
+                    s.recv(4096)
+                    s.sendall(b"G")
+            except OSError:
+                pass
+
+
+def bodies(port, held, stop):
+    crowd(port, held, b"POST /hello HTTP/1.1\r\nHost: x\r\n"
+                      b"Content-Length: 100\r\n\r\n")
+    stop.wait()
+
+
+def halves(port, held, stop):
+    crowd(port, held, b"GET /hello HTTP/1.1\r\nHost: x\r\n\r\n", wait=True)
+    stop.wait()
+
+
+def full_read(port, held, stop):
+    req = b"GET /huge.bin HTTP/1.1\r\nHost: x\r\n\r\n"
+    crowd(port, held, req, window=4096)
+    # and more all the time: one place nobody else wants would do for a page
+    while not stop.wait(0.75):
+        crowd(port, held, req, window=4096, rounds=1)
+
+
 def site(port, held, stop):
     for i in range(1200):
         try:
@@ -288,11 +336,17 @@ def main():
     if "--relay" in args:
         RELAY = True
         args.remove("--relay")
+    only = None
+    if "--only" in args[:-1]:
+        i = args.index("--only")
+        only = args[i + 1]
+        del args[i:i + 2]
     if len(args) == 3 and args[1] == "--prompt":
         PROMPT = float(args[2])
         args = args[:1]
     if len(args) != 1:
-        raise SystemExit("usage: tools/abuse.py BIN [--prompt SECONDS] [--relay]")
+        raise SystemExit("usage: tools/abuse.py BIN [--prompt SECONDS] [--relay] "
+                         "[--only ATTACK]")
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 8192), hard))
     scratch = tempfile.mkdtemp(prefix="cserve-abuse-")
@@ -301,6 +355,8 @@ def main():
     os.makedirs(data)
     with open(os.path.join(root, "big.bin"), "wb") as f:
         f.write(os.urandom(4 << 20))
+    with open(os.path.join(root, "huge.bin"), "wb") as f:
+        f.truncate(64 << 20)  # sparse
     with open(os.path.join(data, "f.txt"), "w") as f:
         f.write("0123456789")
     log_path = os.path.join(scratch, "host.log")
@@ -308,7 +364,10 @@ def main():
     host, port = start(args[0], root, data, log_file)
     ok = True
     try:
-        for name, attack, bound in [("slowloris", slowloris, None),
+        for name, attack, bound in [("bodies", bodies, None),
+                                    ("halves", halves, None),
+                                    ("full-read", full_read, None),
+                                    ("slowloris", slowloris, None),
                                     ("slow-read", slow_read, None),
                                     ("per-network", per_network, None),
                                     ("flood", flood, None),
@@ -319,7 +378,10 @@ def main():
                                         [("site", site, None),
                                          ("headers", headers, None)]
                                         if RELAY else []):
-            ok = run_attack(name, port, attack, bound=bound) and ok
+            if only and name != only:
+                continue
+            ok = run_attack(name, port, attack, bound=bound,
+                            lead=12 if attack is full_read else 0.5) and ok
             time.sleep(0.5)
     finally:
         host.send_signal(signal.SIGTERM)

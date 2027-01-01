@@ -1,9 +1,9 @@
 /* src/accept.c: who gets a connection when they run short -- an IPv6 /48
  * held to its share whatever /64s it comes from, a full host closing the
- * longest silent for whoever comes, then the longest idle, never a busy
- * one -- and no fd left to accept with: the loop rests instead of
- * spinning, and goes on once there is one. loop_test.c has the limits by
- * network and the relay's. */
+ * longest silent for whoever comes, then one that stalls in a body or a
+ * reply, then the longest idle, never a busy one -- and no fd left to accept
+ * with: the loop rests instead of spinning, and goes on once there is one.
+ * loop_test.c has the limits by network and the relay's. */
 #define _GNU_SOURCE
 
 #include "listen.h"
@@ -28,6 +28,17 @@ static void pause_ms(int ms) {
   nanosleep(&now, NULL);
 }
 
+#define HUGE (64LL << 20) /* past what the kernel buffers */
+
+static long zeros(void *ctx, char *buf, size_t cap) {
+  long long *left = ctx;
+  size_t len = *left < (long long)cap ? (size_t)*left : cap;
+
+  memset(buf, '0', len);
+  *left -= (long long)len;
+  return (long)len;
+}
+
 static void handler(const CSERVE_HTTPD_REQ *req, const char *body,
                     CSERVE_HTTPD_REPLY *reply, void *ctx) {
   (void)body;
@@ -35,6 +46,20 @@ static void handler(const CSERVE_HTTPD_REQ *req, const char *body,
 
   if (!strcmp(req->path, "/slow")) {
     pause_ms(1500);
+  }
+
+  if (!strcmp(req->path, "/huge")) {
+    long long *left = malloc(sizeof *left);
+    if (left) {
+      *left = HUGE;
+      reply->status = 200;
+      reply->type = "text/plain";
+      reply->pull = zeros;
+      reply->done = free;
+      reply->pull_ud = left;
+      reply->stream_length = HUGE;
+      return;
+    }
   }
 
   cserve_httpd_text(reply, 200, "text/plain", "hi there", 8);
@@ -256,6 +281,117 @@ static void test_full(void) {
   stop(&run);
 }
 
+/* a full host whose four connections were each made busy by text, after a
+ * whole request when warm: whether a caller is served right away, and
+ * whether one is when the pace has run out */
+static void stall(const char *text, int warm, int *at_once, int *later) {
+  RUN run;
+  CSERVE_LOOP_CONFIG config = {
+      .max_conns = 4, .per_addr = 100, .workers = 4, .pace_ms = 600};
+
+  *at_once = *later = 0;
+  if (start(&run, config) != 0) {
+    return;
+  }
+
+  int fd[4];
+  for (int i = 0; i < 4; i++) {
+    fd[i] = dial(run.port);
+    if (warm) {
+      say(fd[i], KEEP);
+      (void)answered(fd[i], 2000);
+    }
+
+    say(fd[i], text);
+  }
+
+  pause_ms(200);
+  int first = dial(run.port);
+
+  say(first, KEEP);
+  *at_once = answered(first, 300);
+  close(first);
+  pause_ms(700);
+  /* a slot may be free from the first one: two callers, so one needs room.
+   * The second is served before the third comes, or it'd be the silent one */
+  int second = dial(run.port);
+
+  say(second, KEEP);
+  int in = answered(second, 2000);
+  int third = dial(run.port);
+
+  say(third, KEEP);
+  *later = in && answered(third, 2000);
+  close(second);
+  close(third);
+
+  for (int i = 0; i < 4; i++) {
+    close(fd[i]);
+  }
+
+  stop(&run);
+}
+
+static void test_stalled(void) {
+  int at_once;
+  int later;
+
+  stall("POST /hi HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nx", 0,
+        &at_once, &later);
+  CSERVE_TEST_ASSERT(at_once && later,
+                     "full of bodies never sent: a caller is served at once");
+  stall("G", 1, &at_once, &later);
+  CSERVE_TEST_ASSERT(at_once && later,
+                     "full of second requests begun and left: the same");
+  stall("GET /huge HTTP/1.1\r\nHost: x\r\n\r\n", 0, &at_once, &later);
+  CSERVE_TEST_ASSERT(!at_once && later,
+                     "full of replies never read: a caller is served once "
+                     "they're behind the pace (%d, %d)",
+                     at_once, later);
+}
+
+/* a reply read at a pace is never cut for a caller */
+static void test_paced(void) {
+  RUN run;
+  CSERVE_LOOP_CONFIG config = {
+      .max_conns = 1, .per_addr = 100, .workers = 1, .pace_ms = 600};
+
+  if (start(&run, config) != 0) {
+    CSERVE_TEST_ASSERT(0, "a loop of one connection started");
+    return;
+  }
+
+  int fd = dial(run.port);
+  static char buf[1 << 20];
+  long long got = 0;
+  int refused = 0;
+
+  say(fd, "GET /huge HTTP/1.1\r\nHost: x\r\n\r\n");
+  for (int i = 0; i < 20; i++) {
+    for (long long until = got + (long long)sizeof buf; got < until;) {
+      ssize_t count = recv(fd, buf, sizeof buf, 0);
+      if (count <= 0) {
+        break;
+      }
+
+      got += count;
+    }
+
+    pause_ms(60);
+    if (i % 5 == 4) {
+      int other = dial(run.port);
+      refused += shut(other, 1000);
+      close(other);
+    }
+  }
+
+  CSERVE_TEST_ASSERT(got >= 20LL * (long long)sizeof buf && refused == 4,
+                     "a reply taken at a pace: kept, callers refused (%d)",
+                     refused);
+  close(fd);
+  stop(&run);
+}
+
 static long cpu_ms(pthread_t thread) {
   clockid_t id;
   struct timespec now = {0};
@@ -338,6 +474,8 @@ static void test_no_fds(void) {
 int main(void) {
   test_site();
   test_full();
+  test_stalled();
+  test_paced();
   test_no_fds();
 
   return cserve_test_summary();

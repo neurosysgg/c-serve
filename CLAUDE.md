@@ -65,8 +65,8 @@ ctui-remote's and `cserve-front`'s alone, and the box's binary never calls it.
   one that waits (cgi.c's) is the threaded server's alone.
 - **Accepting never spins and never waits on the silent** (`src/accept.c`). Out of fds, the
   listeners rest until one is freed; a listener left watched would stay readable and take the CPU.
-  At `max_conns` the longest silent connection goes for the new one, so a new state that waits for
-  a client's first request belongs in `make_room()`.
+  At `max_conns` the connection that has waited longest on its client goes for the new one, so a new
+  state that waits on the client belongs in `make_room()`, and begins with `pace_anew()`.
 - **A connection that closes after its last reply lingers**: write side shut, what still comes
   read and dropped. A plain `close()` with unread bytes makes the kernel reset the connection,
   and the reset throws away the reply's unsent tail.

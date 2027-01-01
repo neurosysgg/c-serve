@@ -87,18 +87,38 @@ static int belongs_to(const CSERVE_LOOP *loop, CONN *conn,
   return 0;
 }
 
-/* A slot, when the host is full: the connection that has waited longest
- * without ever sending a whole request is closed for it, else the one
- * longest idle since its last reply. So whoever fills the host with
- * silence loses it to whoever comes to ask. 0, or -1 when every
- * connection is busy. */
+/* whether conn waits for its client to send: a relay's header, a handshake,
+ * a head (but not an idle one's next), a body */
+static int is_sending(const CONN *conn) {
+  return conn->state == S_RELAY || conn->state == S_HANDSHAKE ||
+         conn->state == S_BODY ||
+         (conn->state == S_HEAD && (conn->requests == 0 || conn->in_len > 0));
+}
+
+/* the one of the two (most may be NULL) that has waited longer */
+static CONN *longer(CONN *most, CONN *conn) {
+  return !most || conn->paced_at < most->paced_at ? conn : most;
+}
+
+/* A slot, when the host is full. Closed for it, the first there is of:
+ *   the connection longest behind the pace (pace_ms), sending a request or
+ *     taking its reply,
+ *   the one that has been sending a request longest,
+ *   the one longest idle since its last reply.
+ * So whoever fills the host with silence, with bodies never sent or with
+ * replies never read loses it to whoever comes to ask; and whoever just came
+ * is the last to go for the next, however the others wait. A reply that is
+ * being taken at a pace is never cut. 0, or -1 when every connection is
+ * busy. */
 static int make_room(CSERVE_LOOP *loop) {
   if (loop->live < loop->cfg.max_conns && loop->nfree > 0) {
     return 0;
   }
 
-  CONN *silent = NULL;
+  CONN *behind = NULL;
+  CONN *sending = NULL;
   CONN *idle = NULL;
+  long now = cserve_net_now();
 
   for (int i = 0; i < loop->cfg.max_conns; i++) {
     CONN *conn = loop->conns[i];
@@ -106,17 +126,22 @@ static int make_room(CSERVE_LOOP *loop) {
       continue;
     }
 
-    if (conn->state == S_RELAY || conn->state == S_HANDSHAKE ||
-        (conn->state == S_HEAD && conn->requests == 0)) {
-      silent = !silent || conn->t0 < silent->t0 ? conn : silent;
+    int sends = is_sending(conn);
+    if ((sends || conn->state == S_WRITE) &&
+        now - conn->paced_at >= loop->cfg.pace_ms) {
+      behind = longer(behind, conn);
     }
 
-    else if (conn->state == S_HEAD && conn->in_len == 0) {
-      idle = !idle || conn->t0 < idle->t0 ? conn : idle;
+    else if (sends) {
+      sending = longer(sending, conn);
+    }
+
+    else if (conn->state == S_HEAD) {
+      idle = longer(idle, conn);
     }
   }
 
-  CONN *out = silent ? silent : idle;
+  CONN *out = behind ? behind : sending ? sending : idle;
   if (!out) {
     return -1;
   }
@@ -273,7 +298,7 @@ void cserve_loop_accept(CSERVE_LOOP *loop, int which) {
     loop->live++;
     conn->state = S_HEAD;
     conn->events = EPOLLIN;
-    conn->t0 = cserve_net_now();
+    conn->t0 = conn->paced_at = cserve_net_now();
     struct epoll_event event = {.events = EPOLLIN,
                                 .data.u64 = TAG(K_CONN, conn->gen, conn->slot)};
 

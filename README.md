@@ -71,8 +71,8 @@ The host, a site's web root and its app:
 build/O2/bin/cserve --listen 127.0.0.1:8081 --root /srv/http/site/public \
     --app build/O2/bin/apps/hello.so [--data DIR] [--workers N] \
     [--certs DIR --listen-tls HOST:PORT...] [--acme-dir DIR] \
-    [--max-conns N] [--per-addr N] [--no-tarpit] [--proxy-from ADDR] \
-    [--server NAME] [-v]
+    [--max-conns N] [--per-addr N] [--max-body BYTES] [--no-tarpit] \
+    [--proxy-from ADDR] [--server NAME] [-v]
 ```
 
 `--certs DIR` holds a directory per name, `DIR/<name>/{cert,key}.pem` (a P-256 key, a certificate
@@ -108,8 +108,10 @@ table. A PHP site with its front controller as CGI is `cserve-front`'s (`--cgi p
 FILE] [--env K=V]... [--climb 400|front]`), kept as the reference to diff a native app against.
 
 `--per-addr` (32) is what one network may hold at once: an IPv4 address, or an IPv6 /64. All of one
-IPv6 /48 may hold a quarter of `--max-conns` (1024). A full host closes the connection that has
-waited longest without a request for the next one that comes. It needs two open files for each
+IPv6 /48 may hold a quarter of `--max-conns` (1024). A full host closes, for the next
+one that comes, the connection longest behind the pace (under 16 KiB in 4 s, sending a request or taking
+its reply), then the one longest at sending its request, then the longest idle. A download taken at a
+pace is never cut. `--max-body` (1 MiB) is the most a request's body may be. It needs two open files for each
 connection, and doesn't start without the room (`RLIMIT_NOFILE`'s hard limit).
 
 `--proxy-from ADDR` is for a host behind a TCP relay (HAProxy's `send-proxy-v2`), on every listener:

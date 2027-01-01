@@ -187,6 +187,21 @@ static void do_linger(CSERVE_LOOP *loop, CONN *conn) {
 static void refuse(CSERVE_LOOP *loop, CONN *conn, int status, const char *why,
                    const CSERVE_HTTPD_REQ *req);
 
+/* bytes more of a body or a reply moved; a byte now and then is no pace */
+static void pace(CONN *conn, size_t bytes) {
+  conn->paced += bytes;
+  if (conn->paced >= PACE_BYTES) {
+    conn->paced = 0;
+    conn->paced_at = cserve_net_now();
+  }
+}
+
+/* a new wait on the client: its pace counted from now */
+static void pace_anew(CONN *conn) {
+  conn->paced = 0;
+  conn->paced_at = cserve_net_now();
+}
+
 static void start_reply(CSERVE_LOOP *loop, CONN *conn,
                         const CSERVE_HTTPD_REQ *req, int keep) {
   int head_len =
@@ -207,6 +222,7 @@ static void start_reply(CSERVE_LOOP *loop, CONN *conn,
   conn->seg_off = 0;
   conn->pulled = conn->sent = 0;
   conn->state = S_WRITE;
+  pace_anew(conn);
   cserve_loop_due(loop, conn, loop->cfg.timeout_ms);
   cserve_loop_wait_for(loop, conn, EPOLLOUT);
 }
@@ -327,6 +343,7 @@ static void got_head(CSERVE_LOOP *loop, CONN *conn) {
 
   if (conn->req.length > 0 && conn->body_got < (size_t)conn->req.length) {
     conn->state = S_BODY;
+    pace_anew(conn);
     cserve_loop_due(loop, conn, loop->cfg.timeout_ms);
     cserve_loop_wait_for(loop, conn, EPOLLIN);
 
@@ -391,6 +408,7 @@ static void do_read(CSERVE_LOOP *loop, CONN *conn) {
 
       if (got > 0) {
         conn->body_got += (size_t)got;
+        pace(conn, (size_t)got);
         if (conn->body_got == (size_t)conn->req.length) {
           dispatch(loop, conn);
         }
@@ -533,6 +551,7 @@ void cserve_loop_write(CSERVE_LOOP *loop, CONN *conn) {
     }
 
     conn->seg_off += (size_t)sent;
+    pace(conn, (size_t)sent);
     if (conn->phase != P_HEAD) {
       conn->sent += sent;
     }
@@ -554,6 +573,7 @@ void cserve_loop_write(CSERVE_LOOP *loop, CONN *conn) {
   conn->understood = 0;
   conn->t0 = cserve_net_now();
   conn->state = S_HEAD;
+  pace_anew(conn);
   cserve_loop_due(loop, conn, loop->cfg.idle_ms);
   cserve_loop_wait_for(loop, conn, EPOLLIN);
   do_read(loop, conn); /* a request may be waiting already (pipelined) */
@@ -736,6 +756,7 @@ CSERVE_LOOP *cserve_loop_new(const CSERVE_LOOP_CONFIG *config, char *err,
   settings->idle_ms = settings->idle_ms > 0 ? settings->idle_ms : 10000;
   settings->timeout_ms =
       settings->timeout_ms > 0 ? settings->timeout_ms : 30000;
+  settings->pace_ms = settings->pace_ms > 0 ? settings->pace_ms : 4000;
   settings->max_requests =
       settings->max_requests > 0 ? settings->max_requests : 100;
   settings->workers = settings->workers > 0 ? settings->workers : 4;

@@ -16,9 +16,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* a file this big or smaller is read whole (its Content-Length said);
- * past it, streamed */
-#define FILE_WHOLE (8 << 20)
+/* a file this big or smaller is read whole, by the worker; past it, a piece
+ * at a time as the client takes it, so a slow one never holds more of it
+ * in memory than a piece. Its Content-Length is said either way. */
+#define FILE_WHOLE (64 << 10)
 
 /* "v-" and 8 lowercase hex digits: phpanta's tools/build-assets.mjs's
  * stamp */
@@ -394,6 +395,7 @@ void cserve_static_serve(const CSERVE_HTTPD_REQ *req,
     reply->pull = file_pull;
     reply->done = file_done;
     reply->pull_ud = (void *)(intptr_t)fd;
+    reply->stream_length = st.st_size;
 
     return;
   }

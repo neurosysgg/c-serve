@@ -63,15 +63,18 @@ typedef struct {
   void *ud;
   const char *server; /* the Server header ("" or NULL: none) */
   long long body_max; /* a request body's limit (413 past it; 1 MiB) */
-  int idle_ms;        /* waiting for the next request (10 s) */
-  int timeout_ms;     /* see above (30 s) */
-  int max_requests;   /* on one connection (100) */
-  int workers;        /* the pool's threads (4) */
-  int queue;          /* requests handed to the pool at once (256) */
-  int max_conns;      /* connections at once (1024) */
-  int per_addr;       /* from one network at once (32) */
-  int parked_max;     /* replies held back at once (httpd.h's delay_ms;
-                         256): past it, the connection is closed instead */
+  /* on a full host, a client that took or sent less than 16 KiB in this
+   * long, in the middle of a request or its reply, goes for a new one (4 s) */
+  int pace_ms;
+  int idle_ms;      /* waiting for the next request (10 s) */
+  int timeout_ms;   /* see above (30 s) */
+  int max_requests; /* on one connection (100) */
+  int workers;      /* the pool's threads (4) */
+  int queue;        /* requests handed to the pool at once (256) */
+  int max_conns;    /* connections at once (1024) */
+  int per_addr;     /* from one network at once (32) */
+  int parked_max;   /* replies held back at once (httpd.h's delay_ms;
+                       256): past it, the connection is closed instead */
   /* on the loop's thread, before a request is queued: non-zero for one
    * whose handler is slow (a password checked). Those hold at most half
    * the workers, queued or running; past that a 503 with Retry-After at
