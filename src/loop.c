@@ -226,12 +226,20 @@ static void refuse(CSERVE_LOOP *loop, CONN *conn, int status, const char *why,
                       ? sizeof conn->refusal - 1
                       : (size_t)len;
 
+  /* too busy for a request that was read to its end: the connection stays,
+   * since a client that has to dial again costs the loop a TLS handshake,
+   * more than the page it was refused */
+  int keep = 0;
+
   if (status == 503) {
     snprintf(conn->rep.headers, sizeof conn->rep.headers, "Retry-After: 1\r\n");
+    keep = req && !loop->stopping &&
+           cserve_httpd_keep(req, &conn->rep,
+                             conn->requests + 1 < loop->cfg.max_requests);
   }
 
   conn->understood = req != NULL;
-  start_reply(loop, conn, req, 0);
+  start_reply(loop, conn, req, keep);
 }
 
 /* the slow lane's room: half the workers, at least one */
@@ -731,7 +739,7 @@ CSERVE_LOOP *cserve_loop_new(const CSERVE_LOOP_CONFIG *config, char *err,
   settings->max_requests =
       settings->max_requests > 0 ? settings->max_requests : 100;
   settings->workers = settings->workers > 0 ? settings->workers : 4;
-  settings->queue = settings->queue > 0 ? settings->queue : 64;
+  settings->queue = settings->queue > 0 ? settings->queue : 256;
   settings->max_conns = settings->max_conns > 0 ? settings->max_conns : 1024;
   settings->per_addr = settings->per_addr > 0 ? settings->per_addr : 32;
   settings->parked_max = settings->parked_max > 0 ? settings->parked_max : 256;

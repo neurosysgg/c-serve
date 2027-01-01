@@ -37,7 +37,8 @@
  * with every connection busy is the new one closed. With no fd left to
  * accept with, the listeners rest until a connection closes (or 100 ms)
  * and callers wait in the kernel's queue. A request the pool has no room for
- * gets a 503 with Retry-After, and the connection closes. A reply with a
+ * gets a 503 with Retry-After, and the connection stays open: dialling
+ * again would cost a TLS handshake, more than a page does. A reply with a
  * delay_ms (a failed login's: tarpit.h) waits that long on its connection's
  * timer before it goes; past parked_max of those at once, the connection is
  * closed instead -- never answered early.
@@ -66,7 +67,7 @@ typedef struct {
   int timeout_ms;     /* see above (30 s) */
   int max_requests;   /* on one connection (100) */
   int workers;        /* the pool's threads (4) */
-  int queue;          /* requests handed to the pool at once (64) */
+  int queue;          /* requests handed to the pool at once (256) */
   int max_conns;      /* connections at once (1024) */
   int per_addr;       /* from one network at once (32) */
   int parked_max;     /* replies held back at once (httpd.h's delay_ms;

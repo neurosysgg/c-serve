@@ -541,17 +541,28 @@ static void test_limits(void) {
   free(got);
   close(second);
 
+  /* turned away, but not hung up on: dialling again is a TLS handshake,
+   * which costs the loop more than the page would have */
+  second = dial(run.port);
+  say(second, "GET /hi HTTP/1.1\r\nHost: x\r\n\r\n"
+              "GET /hi HTTP/1.1\r\nHost: x\r\n\r\n");
+  got = drain(second, 300, &len, &closed);
+  const char *busy = strstr(got, " 503 ");
+
+  CSERVE_TEST_ASSERT(busy && strstr(busy + 5, " 503 ") && !closed,
+                     "the pool full: two requests on one connection, both "
+                     "refused, and it stays open");
+  free(got);
+
   int third = dial(run.port);
   int fourth = dial(run.port);
-  int fifth = dial(run.port);
 
-  got = drain(fifth, 1000, &len, &closed);
+  got = drain(fourth, 1000, &len, &closed);
   CSERVE_TEST_ASSERT(len == 0 && closed,
                      "a fourth connection from one network: closed at once");
   free(got);
   close(third);
   close(fourth);
-  close(fifth);
 
   gate(1);
   got = drain(first, 2000, &len, &closed);
@@ -559,6 +570,13 @@ static void test_limits(void) {
                      "the first, once its handler goes on: answered");
   free(got);
   close(first);
+
+  say(second, "GET /hi HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+  got = drain(second, 2000, &len, &closed);
+  CSERVE_TEST_ASSERT(strstr(got, "hi there") && closed,
+                     "the one refused asks again on its connection: answered");
+  free(got);
+  close(second);
 
   /* a client gone while the pool has its request: the slot comes back */
   int sixth = dial(run.port);
