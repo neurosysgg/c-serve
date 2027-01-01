@@ -61,11 +61,15 @@ obj = $(patsubst %.c,$(B)/%.o,$(1))
 
 # the vendored mbedtls: its tarball checked against VERSION's SHA-256, then
 # unpacked and built for this variant -- the same sanitizers as the rest, so
-# ASan and TSan see inside the crypto too -- and installed into $(MB)
+# ASan and TSan see inside the crypto too -- and installed into $(MB).
+# -O3, which the rest doesn't need: almost all of the server's time is in
+# here, and AES-GCM gains a quarter by it. GCC then warns about a format in
+# mbedtls's own code, which mbedtls's build would take for an error.
+MB_OPT ?= -O3
 MB = $(B)/mbedtls
 MB_TAR = $(wildcard vendor/mbedtls/mbedtls-*.tar.bz2)
 MB_STAMP = $(MB)/.built
-MB_CFLAGS = -g $(OPT) -ffunction-sections -fdata-sections \
+MB_CFLAGS = -g $(MB_OPT) -ffunction-sections -fdata-sections \
 	$(filter -fsanitize=% -fno-omit-frame-pointer,$(CFLAGS))
 $(MB_STAMP): $(MB_TAR) vendor/mbedtls/VERSION vendor/mbedtls/config/mbedtls_user.h \
 		vendor/mbedtls/config/crypto_user.h
@@ -79,6 +83,7 @@ $(MB_STAMP): $(MB_TAR) vendor/mbedtls/VERSION vendor/mbedtls/config/mbedtls_user
 	cmake -S $(B)/mbedtls-src -B $(B)/mbedtls-build -G Ninja -DCMAKE_BUILD_TYPE=None \
 		-DCMAKE_C_COMPILER=$(CC) -DCMAKE_C_FLAGS="$(MB_CFLAGS)" \
 		-DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \
+		-DMBEDTLS_FATAL_WARNINGS=OFF -DTF_PSA_CRYPTO_FATAL_WARNINGS=OFF \
 		-DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON \
 		-DMBEDTLS_USER_CONFIG_FILE=$(CURDIR)/vendor/mbedtls/config/mbedtls_user.h \
 		-DTF_PSA_CRYPTO_USER_CONFIG_FILE=$(CURDIR)/vendor/mbedtls/config/crypto_user.h \

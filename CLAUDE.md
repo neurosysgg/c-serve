@@ -15,7 +15,7 @@ repo's log and in ctui-wm's HISTORY.md.
   never reused: corpora outlive the code.
 - **mbedtls is the vendored one, never the system's.** `vendor/mbedtls/` holds the release tarball
   (its SHA-256 in `VERSION`, checked at every build) and `config/`, whose two headers are what we
-  turn on (DTLS-SRTP, threading). Everything compiled against mbedtls's headers passes the same
+  turn on (DTLS-SRTP, threading, Everest's X25519). Everything compiled against mbedtls's headers passes the same
   `-D…_USER_CONFIG_FILE`s (`MB_CONFIG`). Without them its structs' fields differ from the library's,
   and that is no error, only corrupted memory (an ASan find, 2026-11-08). Objects depend on the
   mbedtls stamp, so a new mbedtls recompiles everything. This holds for c-serve's own builds:
